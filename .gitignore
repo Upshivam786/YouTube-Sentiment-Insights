@@ -120,8 +120,6 @@ target/
 /notebooks/xgboost_model.json
 
 # Empty placeholder notebooks
-/notebooks/03_bag_of_words_experiments.ipynb
-/notebooks/05_sentiment_classification.ipynb
 
 # Infrastructure backup
 /infrastructure/mlflow-server/entrypoint.sh-bkpnew
