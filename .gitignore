@@ -8,6 +8,7 @@ __pycache__/
 # Distribution / packaging
 .Python
 env/
+.env
 build/
 develop-eggs/
 dist/
@@ -96,3 +97,42 @@ target/
 
 # Previous Git repository backup
 .git.backup-20261129/
+/linear_svm_model.pkl
+/validation_metrics.json
+/final_linear_svm_model.pkl
+/final_tfidf_vectorizer.pkl
+/sentiment_pipeline.pkl
+/confusion_matrix_test.png
+
+# Legacy experimental notebooks and generated files
+/notebooks/1_Preprocessing_&_EDA.ipynb
+/notebooks/2_experiment_1_baseline_model.ipynb
+/notebooks/3_experiment_2_bow_tfidf.ipynb
+/notebooks/4_experiment_3_tfidf_(1,3)_max_features.ipynb
+/notebooks/5_experiment_4_handling_imbalanced_data.ipynb
+/notebooks/6_experiment_5_xgboost_with_hpt.ipynb
+/notebooks/7_experiment_6_lightgbm_detailed_hpt.ipynb
+/notebooks/8_stacking.ipynb
+/notebooks/executed/
+/notebooks/notebooks/
+/notebooks/.ipynb_checkpoints/
+/notebooks/reddit_preprocessing.csv
+/notebooks/xgboost_model.json
+
+# Empty placeholder notebooks
+/notebooks/03_bag_of_words_experiments.ipynb
+/notebooks/05_sentiment_classification.ipynb
+
+# Infrastructure backup
+/infrastructure/mlflow-server/entrypoint.sh-bkpnew
+
+# Python cache
+__pycache__/
+
+# Legacy Flask application and Chrome extension
+/flask_app/
+/yt-chrome-plugin-frontend/
+
+# Legacy scripts from previous implementation
+/scripts/
+/confusion_matrix_Test Data.png

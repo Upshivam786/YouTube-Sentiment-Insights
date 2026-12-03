@@ -1,0 +1,57 @@
+stages:
+  data_ingestion:
+    cmd: python src/data/data_ingestion.py
+    deps:
+    - src/data/data_ingestion.py
+    params:
+    - data_ingestion.test_size
+    outs:
+    - data/raw
+
+  data_preprocessing:
+    cmd: python src/data/data_preprocessing.py
+    deps:
+    - data/raw/train.csv
+    - data/raw/test.csv
+    - src/data/data_preprocessing.py
+    outs:
+    - data/interim
+
+  model_building:
+    cmd: python src/model/model_building.py
+    deps:
+    - data/interim/train_processed.csv
+    - src/model/model_building.py
+    params:
+    - model_building.validation_size
+    - model_building.random_state
+    - model_building.tfidf
+    - model_building.classifier
+    outs:
+    - linear_svm_model.pkl
+    - tfidf_vectorizer.pkl
+    - validation_metrics.json
+
+  model_evaluation:
+    cmd: python src/model/model_evaluation.py
+    deps:
+    - data/interim/train_processed.csv
+    - data/interim/test_processed.csv
+    - src/model/model_evaluation.py
+    params:
+    - model_building.random_state
+    - model_building.tfidf
+    - model_building.classifier
+    outs:
+    - final_linear_svm_model.pkl
+    - final_tfidf_vectorizer.pkl
+    - sentiment_pipeline.pkl
+    - experiment_info.json
+    - confusion_matrix_test.png
+
+
+  model_registration:
+    cmd: python src/model/register_model.py
+    deps:
+    - experiment_info.json
+    - src/model/register_model.py
