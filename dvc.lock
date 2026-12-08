@@ -98,8 +98,8 @@ stages:
       isexec: true
     - path: src/model/model_evaluation.py
       hash: md5
-      md5: 0a486de41f3ff62d2dc38f120182bd2b
-      size: 14108
+      md5: d5e1a96865e0b5883afceb39fc03c8d4
+      size: 14690
       isexec: true
     params:
       params.yaml:
@@ -127,7 +127,7 @@ stages:
       size: 27223
     - path: experiment_info.json
       hash: md5
-      md5: 5f286fd3a5b3ff7435529fa7ff7ea0b3
+      md5: ca904513aab0fae83abeeae009848d20
       size: 469
     - path: final_linear_svm_model.pkl
       hash: md5
@@ -135,18 +135,18 @@ stages:
       size: 240678
     - path: final_tfidf_vectorizer.pkl
       hash: md5
-      md5: 2fb269aeb2792bfec33bb14ebea46fb7
+      md5: 5678c887597ab51655e1f3a521d2778b
       size: 379104
     - path: sentiment_pipeline.pkl
       hash: md5
-      md5: 902bbd247b085e2a63e8f2ec6f00a899
-      size: 619705
+      md5: 1e14390fd4e45f15ee1ab76b100cc0aa
+      size: 620363
   model_registration:
     cmd: python src/model/register_model.py
     deps:
     - path: experiment_info.json
       hash: md5
-      md5: 5f286fd3a5b3ff7435529fa7ff7ea0b3
+      md5: ca904513aab0fae83abeeae009848d20
       size: 469
     - path: src/model/register_model.py
       hash: md5

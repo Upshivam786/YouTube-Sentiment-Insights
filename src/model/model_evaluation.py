@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.svm import LinearSVC
 from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
 
 from sklearn.metrics import (
     accuracy_score,
@@ -153,40 +154,36 @@ def main():
         )
 
         # --------------------------------------------------
-        # 3. Fit TF-IDF on complete training data
+        # --------------------------------------------------
+        # 3. Prepare DataFrame inputs for inference pipeline
+        # --------------------------------------------------
+
+        X_train_df = pd.DataFrame({
+            "clean_comment": X_train_text
+        })
+
+        X_test_df = pd.DataFrame({
+            "clean_comment": X_test_text
+        })
+
+        # --------------------------------------------------
+        # 4. Configure TF-IDF and LinearSVC
         # --------------------------------------------------
 
         vectorizer = TfidfVectorizer(
             max_features=tfidf_config["max_features"],
-            ngram_range=tuple(
-                tfidf_config["ngram_range"]
-            ),
+            ngram_range=tuple(tfidf_config["ngram_range"]),
             min_df=tfidf_config["min_df"],
             max_df=tfidf_config["max_df"],
             sublinear_tf=tfidf_config["sublinear_tf"]
         )
 
-        X_train = vectorizer.fit_transform(
-            X_train_text
+        text_preprocessor = ColumnTransformer(
+            transformers=[
+                ("tfidf", vectorizer, "clean_comment")
+            ],
+            remainder="drop"
         )
-
-        X_test = vectorizer.transform(
-            X_test_text
-        )
-
-        logger.info(
-            "Training TF-IDF shape: %s",
-            X_train.shape
-        )
-
-        logger.info(
-            "Test TF-IDF shape: %s",
-            X_test.shape
-        )
-
-        # --------------------------------------------------
-        # 4. Configure LinearSVC
-        # --------------------------------------------------
 
         class_weight = {
             int(label): float(weight)
@@ -202,33 +199,48 @@ def main():
         )
 
         # --------------------------------------------------
-        # 5. Train final model on all training records
-        # --------------------------------------------------
-
-        classifier.fit(
-            X_train,
-            y_train
-        )
-
-        logger.info(
-            "Final LinearSVC training completed."
-        )
-
-        # --------------------------------------------------
-        # 6. Create complete inference pipeline
+        # 5. Create and train DataFrame-compatible pipeline
         # --------------------------------------------------
 
         inference_pipeline = Pipeline([
-            ("tfidf", vectorizer),
+            ("features", text_preprocessor),
             ("classifier", classifier)
         ])
 
-        # Predict using the complete pipeline
-        y_pred = inference_pipeline.predict(
-            X_test_text
+        inference_pipeline.fit(
+            X_train_df,
+            y_train
+        )
+
+        # Retrieve the fitted TF-IDF vectorizer
+        vectorizer = (
+            inference_pipeline
+            .named_steps["features"]
+            .named_transformers_["tfidf"]
+        )
+
+        logger.info(
+            "Final pipeline training completed."
+        )
+
+        logger.info(
+            "Training TF-IDF shape: %s",
+            inference_pipeline.named_steps["features"]
+            .transform(X_train_df).shape
+        )
+
+        logger.info(
+            "Test TF-IDF shape: %s",
+            inference_pipeline.named_steps["features"]
+            .transform(X_test_df).shape
         )
 
         # --------------------------------------------------
+        # 6. Predict using DataFrame input
+        # --------------------------------------------------
+
+        y_pred = inference_pipeline.predict(X_test_df)
+
         # 7. Calculate final test metrics
         # --------------------------------------------------
 
@@ -374,7 +386,9 @@ def main():
             # 10. Log complete raw-text inference pipeline
             # --------------------------------------------------
 
-            input_example = X_train_text[:5].tolist()
+            input_example = pd.DataFrame({
+                "clean_comment": X_train_text[:5]
+            })
 
             signature = infer_signature(
                 input_example,
