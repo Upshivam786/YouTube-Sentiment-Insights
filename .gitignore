@@ -59,6 +59,8 @@ target/
 
 # DotEnv configuration
 .env
+.env.*
+!.env.example
 
 # Database
 *.db
@@ -127,10 +129,20 @@ target/
 # Python cache
 __pycache__/
 
-# Legacy Flask application and Chrome extension
+# Legacy Flask application (archived locally; superseded by FastAPI)
 /flask_app/
-/yt-chrome-plugin-frontend/
+
+# Chrome extension: build/packaging outputs and local-only config
+/yt-chrome-plugin-frontend/node_modules/
+/yt-chrome-plugin-frontend/dist/
+/yt-chrome-plugin-frontend/*.zip
+/yt-chrome-plugin-frontend/*.crx
+/yt-chrome-plugin-frontend/*.pem
+/yt-chrome-plugin-frontend/config.local.js
 
 # Legacy scripts from previous implementation
 /scripts/
 /confusion_matrix_Test Data.png
+
+# Editor/backup files
+*.bak
