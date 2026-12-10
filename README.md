@@ -66,13 +66,13 @@ See [docs/architecture.md](docs/architecture.md) for component responsibilities,
 |---|---|---|
 | **0** | Shared NLTK preprocessing (`src/features/text_preprocessing.py`) used by training and the API; NLTK corpora downloaded and verified at Docker build time; unit-test job in CI; pinned FastAPI/Starlette/Uvicorn | ✅ Merged into `main` and deployed to GKE |
 | **1** | `POST /analyze-video`: YouTube Data API v3 client, batch inference, analytics, TTL cache, safe error mapping | ✅ Implemented on a feature branch; not yet merged or deployed |
-| **2** | Manifest V3 Chrome side-panel extension in `chrome-extension/` | 🧪 Built and loaded locally; the first end-to-end test against the local backend passed; manual testing across video types is in progress |
+| **2** | Manifest V3 Chrome side-panel extension in `chrome-extension/` | 🧪 Built and loaded locally. Manual tests 1–3 passed (public video, own channel, high-volume external video with the 1,000-comment cap, both sort orders, caching); Shorts, live streams and comments-disabled videos are still to be tested |
 | **3** | Production exposure: HTTPS (GKE Gateway/Ingress, managed certificate), Secret Manager for `YOUTUBE_API_KEY`, Workload Identity, backend authentication, CORS restriction, rate limiting / Cloud Armor, production extension config | ⏳ Upcoming |
 | **4** | Model validation on real YouTube comments: labelled evaluation set versioned with DVC, metrics in MLflow, error analysis (emoji, slang, Hinglish, non-Latin text, sarcasm), retraining decision | ⏳ Upcoming |
 
 ### Phase 2 manual test plan
 
-Remaining manual tests: videos from your own channel and from other public channels, Shorts, live streams, videos with comments disabled, videos with very few or very many comments, both sort orders, cache hits, and navigating between videos with the panel open. The checklist is in [docs/chrome-extension.md](docs/chrome-extension.md#manual-test-checklist).
+Passed so far: a public video, a video from the developer's own channel, and a high-volume external video (1,000-comment cap, both sort orders, caching). Remaining: Shorts, live streams, comments disabled, videos with very few comments, navigating between videos with the panel open, and the backend-down error. The checklist is in [docs/chrome-extension.md](docs/chrome-extension.md#manual-test-checklist).
 
 ## Local backend setup
 

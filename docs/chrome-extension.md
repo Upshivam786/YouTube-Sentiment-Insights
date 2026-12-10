@@ -79,14 +79,24 @@ Record these for each test: video type, sort order, the backend response (for ex
 | # | Scenario | What to check | Status |
 |---|---|---|---|
 | 1 | Public video, Newest | End-to-end flow, summary, breakdown, monthly trend | ✅ Passed |
-| 2 | Video from own channel | Video ID, numbers match the API response | ⏳ |
-| 3 | Video from another channel, Top | Relevance ordering, top comments | ⏳ |
-| 4 | Short (`/shorts/<id>`) | Video ID detection | ⏳ |
-| 5 | Live stream (`/live/<id>`) | Video ID detection, comments | ⏳ |
-| 6 | Comments disabled | "Comments are turned off" message | ⏳ |
+| 2 | Video from own channel | Video ID, numbers match the API response | ✅ Passed (Test 2) |
+| 3 | Video from another channel, Top | Relevance ordering, top comments | ✅ Passed (Test 3) |
+| 4 | Short (`/shorts/<id>`) | Video ID detection | ⏳ Pending |
+| 5 | Live stream (`/live/<id>`) | Video ID detection, comments | ⏳ Pending |
+| 6 | Comments disabled | "Comments are turned off" message | ⏳ Pending |
 | 7 | Very few or zero comments | Daily trend buckets, "No comments yet" | ⏳ |
-| 8 | More than 1,000 comments | "Partial analysis" notice, response time | ⏳ |
-| 9 | Same video and order again within 15 min | "Cached result" badge | ⏳ |
-| 10 | Switch sort order | New request, different results | ⏳ |
+| 8 | More than 1,000 comments | "Partial analysis" notice, response time | ✅ Passed (Test 3) |
+| 9 | Same video and order again within 15 min | "Cached result" badge | ✅ Passed (Tests 2, 3) |
+| 10 | Switch sort order | New request, different results | ✅ Passed (Test 3) |
 | 11 | Navigate to another video with the panel open | Panel resets, new video ID | ⏳ |
 | 12 | Backend stopped | "Can't reach the backend" message | ⏳ |
+
+### Recorded results
+
+| Test | Video | Type | Order | Result |
+|---|---|---|---|---|
+| 1 | `w71RHxAWxaM` | Public `/watch` video | `time` | 132 comments, 132 scored, net +28.8 (35% positive, 59% neutral, 6% negative), monthly trend rendered |
+| 2 | `GToyQTGDOS4` | Own channel, `/watch` | `time` | 288 comments (283 scored, 5 unscored), not truncated, net +44.52 (47.35% / 49.82% / 2.83% positive / neutral / negative), monthly trend with 20 points, repeat request returned `cached: true` |
+| 3 | `dQw4w9WgXcQ` | External channel, high comment volume | `relevance` and `time` | Capped at 1,000 comments with `truncated: true` and the "Partial analysis" notice; the two orders are cached separately and each returned its own result |
+
+Still to run: Tests 4–6 (Short, live stream, comments disabled), then items 7, 11 and 12 above.
