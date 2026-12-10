@@ -146,3 +146,6 @@ __pycache__/
 
 # Editor/backup files
 *.bak
+
+# Packaged Chrome extension build (local only)
+/youtube-insights-extension.zip
