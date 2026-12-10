@@ -53,6 +53,40 @@ jobs:
           docker build -t youtube-sentiment-api:ci .
 
   # ==========================================
+  # Tests - Unit tests (informational; does not gate CD yet)
+  # ==========================================
+  test:
+    name: Tests - Unit tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-api.txt
+            requirements-dev.txt
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Install NLTK corpora
+        run: |
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+          python -m nltk.downloader -q -e -d "$RUNNER_TEMP/nltk_data" stopwords wordnet
+
+      - name: Run tests
+        run: |
+          python -m pytest -p no:cacheprovider -q
+
+  # ==========================================
   # CD - Continuous Deployment
   # ==========================================
   cd:

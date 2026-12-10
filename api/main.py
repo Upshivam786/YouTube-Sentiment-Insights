@@ -9,6 +9,10 @@ from fastapi import FastAPI, HTTPException
 from mlflow.tracking import MlflowClient
 
 from api.schemas import PredictionRequest, PredictionResponse
+from src.features.text_preprocessing import (
+    ensure_nltk_resources,
+    preprocess_comment,
+)
 
 
 # Load environment variables from the project root
@@ -31,6 +35,10 @@ model_version = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global model, model_version
+
+    # Fail fast if the NLTK corpora used for preprocessing are missing.
+    # They are installed at image build time; nothing is downloaded here.
+    ensure_nltk_resources()
 
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI")
     workspace = os.getenv("MLFLOW_WORKSPACE")
@@ -116,8 +124,11 @@ def predict_sentiment(request: PredictionRequest):
         )
 
     try:
+        # Apply the same preprocessing used to build the training data
+        clean_text = preprocess_comment(request.text)
+
         input_data = pd.DataFrame({
-            "clean_comment": [request.text]
+            "clean_comment": [clean_text]
         })
 
         prediction = int(model.predict(input_data)[0])
