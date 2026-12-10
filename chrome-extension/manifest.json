@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Sentiment Insights",
+  "version": "2.0.0",
+  "description": "Analyze the sentiment of a YouTube video's comments in the side panel.",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "tabs", "storage"],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Open YouTube Sentiment Insights"
+  }
+}

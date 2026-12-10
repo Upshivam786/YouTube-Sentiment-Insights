@@ -1,4 +1,5 @@
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
 from mlflow.tracking import MlflowClient
 
 from api.analytics import TTLCache, analyze_comments
@@ -104,6 +106,44 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+# Optional CORS. Off unless CORS_ORIGINS lists explicit origins (comma
+# separated), e.g. "chrome-extension://<extension-id>,http://localhost:3000".
+# The Chrome extension does not need this: extension pages with a matching
+# host permission are exempt from CORS. Wildcards are rejected.
+_ORIGIN_PATTERN = re.compile(r"^(https?|chrome-extension)://[^/\s*]+$")
+
+
+def parse_cors_origins(value):
+    origins = []
+    for raw in (value or "").split(","):
+        origin = raw.strip().rstrip("/")
+        if not origin:
+            continue
+        if "*" in origin:
+            raise ValueError(
+                "CORS_ORIGINS must list explicit origins; wildcards are not allowed."
+            )
+        if not _ORIGIN_PATTERN.match(origin):
+            raise ValueError(f"Invalid origin in CORS_ORIGINS: {origin!r}")
+        origins.append(origin)
+    return origins
+
+
+def configure_cors(application, origins):
+    if not origins:
+        return
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+        allow_credentials=False,
+        max_age=600,
+    )
+
+
+configure_cors(app, parse_cors_origins(os.getenv("CORS_ORIGINS")))
 
 
 @app.get("/health")

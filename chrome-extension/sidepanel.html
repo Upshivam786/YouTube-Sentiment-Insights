@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouTube Sentiment Insights</title>
+  <link rel="stylesheet" href="sidepanel.css">
+  <!-- Vendored locally: Manifest V3 does not allow remote scripts. -->
+  <script src="vendor/chartjs/chart.umd.min.js"></script>
+  <script type="module" src="sidepanel.js"></script>
+</head>
+<body>
+  <main class="panel">
+    <header class="panel-header">
+      <h1>Sentiment Insights</h1>
+      <p id="video-status" class="video-status" aria-live="polite">Looking for a YouTube video…</p>
+    </header>
+
+    <form id="analyze-form" class="controls">
+      <label class="control">
+        <span class="control-label">Sort comments by</span>
+        <select id="order-select" name="order">
+          <option value="relevance">Top (relevance)</option>
+          <option value="time">Newest (time)</option>
+        </select>
+      </label>
+      <button id="analyze-button" type="submit" disabled>Analyze comments</button>
+    </form>
+
+    <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+
+    <section id="results" class="results" hidden aria-label="Analysis results">
+      <div id="badges" class="badges"></div>
+
+      <div id="notices" class="notices"></div>
+
+      <section class="card" aria-labelledby="summary-title">
+        <h2 id="summary-title">Sentiment summary</h2>
+        <div class="hero">
+          <span class="hero-label">Net sentiment score</span>
+          <span id="net-score" class="hero-value"></span>
+          <span class="hero-caption">% positive − % negative, among scored comments (−100 to +100)</span>
+        </div>
+        <div id="summary-tiles" class="tiles"></div>
+      </section>
+
+      <section class="card" aria-labelledby="breakdown-title">
+        <h2 id="breakdown-title">Sentiment breakdown</h2>
+        <p class="card-caption">Share of scored comments</p>
+        <div id="breakdown-bar" class="segmented-bar" role="img"></div>
+        <ul id="breakdown-legend" class="legend"></ul>
+        <details class="table-view">
+          <summary>Show as table</summary>
+          <div id="breakdown-table"></div>
+        </details>
+      </section>
+
+      <section class="card" aria-labelledby="trend-title">
+        <h2 id="trend-title">Comments by sentiment over time</h2>
+        <p id="trend-caption" class="card-caption"></p>
+        <div id="trend-empty" class="empty" hidden>No dated, scored comments to chart.</div>
+        <div id="trend-chart-wrap" class="chart-wrap">
+          <canvas id="trend-chart" role="img"></canvas>
+        </div>
+        <details class="table-view">
+          <summary>Show as table</summary>
+          <div id="trend-table"></div>
+        </details>
+      </section>
+
+      <section class="card" aria-labelledby="engagement-title">
+        <h2 id="engagement-title">Engagement</h2>
+        <div id="engagement-tiles" class="tiles"></div>
+      </section>
+
+      <section class="card" aria-labelledby="top-title">
+        <h2 id="top-title">Top comments by likes</h2>
+        <ol id="top-comments" class="top-comments"></ol>
+      </section>
+
+      <p id="meta" class="meta"></p>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>
