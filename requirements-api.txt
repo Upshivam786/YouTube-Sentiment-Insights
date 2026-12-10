@@ -7,3 +7,4 @@ scikit-learn==1.7.2
 python-dotenv
 google-cloud-storage
 nltk==3.10.4
+httpx==0.29.0

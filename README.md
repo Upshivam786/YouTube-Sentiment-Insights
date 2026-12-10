@@ -1,21 +1,41 @@
 # YouTube Sentiment Insights
 
-An end-to-end MLOps project for sentiment classification, covering data versioning, model experimentation and tracking, model registration, containerized inference, Kubernetes deployment, and automated CI/CD/CT on Google Cloud Platform (GCP).
+An end-to-end MLOps project that classifies the sentiment of YouTube comments and shows the analysis in a Chrome side panel. It covers data versioning, experiment tracking, model registration, containerized inference, Kubernetes deployment, and automated CI/CD/CT on Google Cloud Platform (GCP), plus a FastAPI backend that fetches a video's comments from the YouTube Data API v3 and a Manifest V3 Chrome extension that displays the results.
 
-> **Dataset note:** Despite the project name, the current dataset contains Reddit comments with sentiment labels. The project name is intentionally retained.
+> **Dataset note:** Despite the project name, the model is trained on Reddit comments with sentiment labels. Phase 4 will check how well it performs on real YouTube comments.
 
-## Project overview
+## Contents
 
-The project demonstrates an ML lifecycle from data preparation through deployed inference:
-
-```text
-Data → Preprocessing → Model Training/Evaluation → MLflow
-  → Model Registry → FastAPI → Docker → Artifact Registry → GKE
-```
-
-DVC manages pipeline reproducibility and data/artifact versioning. MLflow tracks experiments and manages registered model versions. GitHub Actions automates validation, image build, deployment, and post-deployment API checks.
+- [Architecture](#architecture)
+- [Implementation status](#implementation-status)
+- [Local backend setup](#local-backend-setup)
+- [API endpoints](#api-endpoints)
+- [Chrome extension](#chrome-extension)
+- [Running the tests](#running-the-tests)
+- [ML pipeline and model management](#ml-pipeline-and-model-management)
+- [GKE deployment and CI/CD/CT](#gke-deployment-and-cicdct)
+- [Repository structure](#repository-structure)
+- [Security notes](#security-notes)
+- [Further documentation](#further-documentation)
 
 ## Architecture
+
+### Video analysis flow (Phases 1–2)
+
+```mermaid
+flowchart LR
+    A[YouTube tab] -->|video ID from URL| B[Chrome MV3 side panel]
+    B -->|POST /analyze-video| C[FastAPI backend]
+    C -->|commentThreads.list<br/>up to 1,000 comments| D[YouTube Data API v3]
+    C --> E[Shared NLTK preprocessing]
+    E --> F[MLflow model<br/>youtube-sentiment-linear-svm@candidate]
+    F --> G[Analytics:<br/>breakdown, trends, engagement, top comments]
+    G -->|JSON| B
+```
+
+The extension never calls YouTube directly and holds no API key. The backend keeps `YOUTUBE_API_KEY` server-side, fetches comments, scores them in one batch, and returns aggregated analytics. Results are cached in memory for 15 minutes per `(video_id, order)`.
+
+### MLOps platform (Phase 0 and earlier)
 
 ```mermaid
 flowchart TD
@@ -29,7 +49,7 @@ flowchart TD
     H --> I[Artifact Registry]
     I --> J[GKE Autopilot]
     J --> K[Kubernetes ClusterIP Service]
-    L[GitHub Actions] --> M[CI: validate and build]
+    L[GitHub Actions] --> M[CI: validate, test and build]
     M --> N[CD: deploy image to GKE]
     N --> O[CT: test deployed API]
     O --> J
@@ -38,86 +58,87 @@ flowchart TD
     R[Cloud Storage artifact store] --- P
 ```
 
-### Main components
+See [docs/architecture.md](docs/architecture.md) for component responsibilities, data flow, and the security model.
 
-| Component | Implementation | Purpose |
+## Implementation status
+
+| Phase | Scope | Status |
 |---|---|---|
-| Data and pipeline versioning | DVC + Google Cloud Storage | Version data dependencies and reproduce pipeline stages |
-| Experiment tracking | MLflow Tracking | Record model experiments and artifacts |
-| Model registry | MLflow Model Registry | Manage registered model versions and aliases |
-| Inference API | FastAPI | Expose health, model information, and prediction endpoints |
-| Containerization | Docker | Package the API and inference dependencies |
-| Image registry | Google Artifact Registry | Store versioned API container images |
-| Runtime | Google Kubernetes Engine (GKE) Autopilot | Run the sentiment inference API |
-| Service discovery | Kubernetes ClusterIP Service | Provide an internal, stable API address inside the cluster |
-| Autoscaling | Kubernetes Horizontal Pod Autoscaler (HPA) | Configure CPU- and memory-based replica scaling |
-| Automation | GitHub Actions | Run CI, CD, and post-deployment CT checks |
-| MLflow infrastructure | Cloud Run, Cloud SQL, Cloud Storage | Host tracking service, metadata backend, and artifacts |
+| **0** | Shared NLTK preprocessing (`src/features/text_preprocessing.py`) used by training and the API; NLTK corpora downloaded and verified at Docker build time; unit-test job in CI; pinned FastAPI/Starlette/Uvicorn | ✅ Merged into `main` and deployed to GKE |
+| **1** | `POST /analyze-video`: YouTube Data API v3 client, batch inference, analytics, TTL cache, safe error mapping | ✅ Implemented and unit-tested on `feat/phase2-chrome-extension`; deployed to GKE by CD once merged into `main` |
+| **2** | Manifest V3 Chrome side-panel extension in `chrome-extension/` | 🧪 Built and loaded locally. Manual tests 1–3 passed (public video, own channel, high-volume external video with the 1,000-comment cap, both sort orders, caching); Shorts, live streams and comments-disabled videos are still to be tested |
+| **3** | Production exposure: HTTPS (GKE Gateway/Ingress, managed certificate), Secret Manager for `YOUTUBE_API_KEY`, Workload Identity, backend authentication, CORS restriction, rate limiting / Cloud Armor, production extension config | ⏳ Upcoming |
+| **4** | Model validation on real YouTube comments: labelled evaluation set versioned with DVC, metrics in MLflow, error analysis (emoji, slang, Hinglish, non-Latin text, sarcasm), retraining decision | ⏳ Upcoming |
 
-## Dataset
+### Phase 2 manual test plan
 
-The current dataset contains English and multilingual Reddit comments with three sentiment labels.
+Passed so far: a public video, a video from the developer's own channel, and a high-volume external video (1,000-comment cap, both sort orders, caching). Remaining: Shorts, live streams, comments disabled, videos with very few comments, navigating between videos with the panel open, and the backend-down error. The checklist is in [docs/chrome-extension.md](docs/chrome-extension.md#manual-test-checklist).
 
-| Split | Records |
-|---|---:|
-| Training | 29,434 |
-| Testing | 7,359 |
-| **Total** | **36,793** |
+## Local backend setup
 
-Target labels:
-
-- `-1`: Negative
-- `0`: Neutral
-- `1`: Positive
-
-Unicode-aware preprocessing is used to avoid unnecessarily removing non-English characters.
-
-## Machine learning workflow
-
-The repository includes notebooks for exploratory data analysis, preprocessing, bag-of-words and TF-IDF experiments, sentiment classification, and MLflow experiment tracking.
-
-The deployed inference model is a scikit-learn `LinearSVC` model using TF-IDF text features. The preprocessing/feature extraction and classifier are packaged together in the model pipeline so inference uses the same feature transformation as evaluation.
-
-Evaluation includes class-wise precision, recall, and F1-score, along with aggregate metrics such as accuracy, macro F1, and weighted F1. The project uses macro F1 as an important metric because the task has three sentiment classes.
-
-## Reproducible pipeline and model management
-
-DVC tracks the pipeline dependencies and outputs. The pipeline includes stages for data ingestion, preprocessing, model evaluation, and model registration.
-
-Typical commands from the project environment:
+Requirements: Python 3.11 (the version used in CI and the Docker image), access to the MLflow tracking server, and a YouTube Data API v3 key.
 
 ```bash
-# Reproduce the pipeline
- dvc repro
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt   # API dependencies plus pytest
 
-# Check whether tracked dependencies and stages are up to date
- dvc status
-
-# Push tracked data and pipeline outputs to the configured DVC remote
- dvc push
+# NLTK corpora used by the shared preprocessing (the API checks for them at startup)
+export NLTK_DATA="$HOME/nltk_data"
+python -m nltk.downloader -d "$NLTK_DATA" stopwords wordnet
 ```
 
-MLflow is used for experiment tracking and model registration. The deployed API loads the registered model through MLflow. Model versions and aliases are managed in the registry rather than hard-coded into the API response.
+Create a `.env` file in the project root. It is ignored by git (`.gitignore` ignores `.env` and `.env.*`), so never commit it. The API loads it at startup:
 
-## Model inference API
+```dotenv
+# MLflow (required: the API loads youtube-sentiment-linear-svm@candidate at startup)
+MLFLOW_TRACKING_URI=<your MLflow tracking server URL>
+MLFLOW_WORKSPACE=<your MLflow workspace>
+MLFLOW_TRACKING_USERNAME=<username>
+MLFLOW_TRACKING_PASSWORD=<password>
 
-The FastAPI application exposes the following endpoints:
+# YouTube Data API v3 (required for /analyze-video only)
+YOUTUBE_API_KEY=<your key>
+
+# Optional
+# ANALYZE_CACHE_TTL_SECONDS=900   # 0 disables the /analyze-video cache
+# ANALYZE_CACHE_MAX_ENTRIES=256
+# CORS_ORIGINS=                   # comma-separated explicit origins; not needed by the extension
+```
+
+The model artifacts may also need Google Cloud credentials to download from the MLflow artifact store, depending on your setup.
+
+Start the API:
+
+```bash
+uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+Check that the model loaded:
+
+```bash
+curl -s http://localhost:8000/health
+curl -s http://localhost:8000/model-info
+```
+
+The API fails at startup if `MLFLOW_TRACKING_URI` or `MLFLOW_WORKSPACE` is missing, or if the NLTK corpora are not installed. If `YOUTUBE_API_KEY` is missing, the API still starts, but `/analyze-video` returns `503 youtube_api_not_configured`.
+
+## API endpoints
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/health` | Report API health and whether the model is loaded |
-| `GET` | `/model-info` | Return the loaded model name, alias/version, framework, and algorithm |
-| `POST` | `/predict` | Predict the sentiment of a text input |
+| `GET` | `/health` | `{"status":"healthy","model_loaded":true}`, or `503` if the model is not loaded |
+| `GET` | `/model-info` | Model name, alias (`candidate`), resolved version, framework, algorithm |
+| `POST` | `/predict` | Sentiment for a single text |
+| `POST` | `/analyze-video` | Fetch up to 1,000 top-level comments for a video and return sentiment analytics |
 
-Example prediction request:
+### `POST /predict`
 
 ```bash
-curl -X POST http://sentiment-api-service/predict \
+curl -s -X POST http://localhost:8000/predict \
   -H "Content-Type: application/json" \
   -d '{"text":"This video is excellent and very informative"}'
 ```
-
-Example response:
 
 ```json
 {
@@ -129,111 +150,198 @@ Example response:
 }
 ```
 
-The example above reflects a verified test response; the model version may change as new versions are registered and deployed.
+The model version changes as new versions are registered under the `candidate` alias.
 
-## GKE deployment
+### `POST /analyze-video`
 
-The inference API is containerized and deployed to a GKE Autopilot cluster. The Kubernetes resources are maintained in `k8s/`:
+Request:
 
-- `deployment.yaml` — API Deployment, container configuration, environment references, and health probes.
-- `service.yaml` — internal ClusterIP Service.
-- `hpa.yaml` — Horizontal Pod Autoscaler configuration.
-
-The Service is currently **internal to the Kubernetes cluster**. Its DNS name is:
-
-```text
-http://sentiment-api-service
+```json
+{ "video_id": "dQw4w9WgXcQ", "order": "time" }
 ```
 
-Pods in the same namespace can call the API using that service name. The local development machine cannot resolve this Kubernetes-only DNS name directly. No public internet endpoint is configured at this stage.
+- `video_id`: exactly 11 characters from `[A-Za-z0-9_-]`
+- `order`: `"relevance"` (default) or `"time"`
 
-The HPA is configured with a minimum of one replica and a maximum of two replicas, with CPU and memory utilization targets defined in the Kubernetes manifest.
+Response (`200`, abridged, illustrative values):
 
-## CI/CD/CT with GitHub Actions
+```json
+{
+  "video_id": "dQw4w9WgXcQ",
+  "order": "time",
+  "status": "ok",
+  "cached": false,
+  "model_name": "youtube-sentiment-linear-svm",
+  "model_version": "4",
+  "total_comments": 132,
+  "comment_cap": 1000,
+  "truncated": false,
+  "sentiment": {
+    "counts": {"Positive": 46, "Negative": 8, "Neutral": 78},
+    "percentages": {"Positive": 34.85, "Negative": 6.06, "Neutral": 59.09},
+    "scored_comments": 132,
+    "unscored_comments": 0,
+    "net_score": 28.79
+  },
+  "trends": {"granularity": "month", "points": [
+    {"period": "2026-11", "total": 20, "counts": {"Positive": 7, "Negative": 2, "Neutral": 11}, "net_score": 25.0}
+  ]},
+  "top_comments": [{"comment_id": "...", "text": "...", "like_count": 12, "reply_count": 1, "published_at": "...", "sentiment": "Positive"}],
+  "engagement": {"total_likes": 300, "total_replies": 40, "avg_likes_per_comment": 2.27, "avg_replies_per_comment": 0.3, "comments_with_replies": 25}
+}
+```
 
-The workflow is defined in `.github/workflows/mlops-cicd-ct.yaml`.
+If the video has comments turned off, the API returns `200` with `"status": "comments_disabled"` and `sentiment`, `trends` and `engagement` set to `null`.
 
-1. **CI — Validate and build**
-   - Checks out the repository and configures Python.
-   - Installs API dependencies and performs Python compilation checks.
-   - Builds the Docker image.
-2. **CD — Deploy to GKE**
-   - Authenticates to Google Cloud using Workload Identity Federation (WIF), avoiding a long-lived service-account key in GitHub.
-   - Builds and pushes a commit-SHA-tagged image to Artifact Registry.
-   - Connects to GKE, applies Kubernetes manifests, updates the Deployment image, and waits for rollout completion.
-3. **CT — Test the deployed API**
-   - Runs a temporary curl Pod inside the cluster.
-   - Checks `/health` and `/model-info`.
-   - Sends a sample request to `/predict` and verifies the expected positive sentiment response.
+Errors:
 
-The CI, CD, and CT jobs have completed successfully in the verified workflow run. The workflow is designed to run CI for pull requests and pushes, with deployment and post-deployment testing on pushes to `main`.
+| HTTP | `detail.error` | Meaning |
+|---|---|---|
+| 404 | `video_not_found` | Video does not exist or is not accessible |
+| 422 | *(FastAPI validation)* | Invalid `video_id` or `order` |
+| 500 | *(plain message)* | Preprocessing or batch prediction failed |
+| 502 | `youtube_access_denied` | YouTube refused access to the comments |
+| 502 | `youtube_unavailable` | Network error or YouTube 5xx |
+| 502 | `youtube_upstream_error` | Unexpected YouTube response |
+| 503 | `youtube_api_not_configured` | `YOUTUBE_API_KEY` is not set on the server |
+| 503 | `youtube_quota_exceeded` | YouTube API quota or rate limit reached |
+| 503 | *(plain message)* | Model not loaded |
+| 504 | `youtube_timeout` | YouTube did not respond within 10 s |
+
+YouTube errors have the shape `{"detail": {"error": "<code>", "message": "<fixed safe text>"}}`. Upstream response bodies, URLs and the API key are never returned to the caller.
+
+The full contract, including how scores are calculated, is in [docs/api.md](docs/api.md).
+
+## Chrome extension
+
+The extension is in `chrome-extension/` (Manifest V3, version 2.0.0, Chrome 116 or later). The older `yt-chrome-plugin-frontend/` is a legacy frontend and is not part of this work.
+
+Load it unpacked:
+
+1. Start the backend on `http://localhost:8000` (see above).
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and select the `chrome-extension/` folder.
+4. Open a YouTube video, then click the extension's toolbar icon to open the side panel.
+5. Choose a sort order (**Top (relevance)** or **Newest (time)**) and click **Analyze comments**.
+
+After editing extension files, click the reload icon on the extension card in `chrome://extensions` and reopen the side panel. To debug the panel, right-click inside it and choose **Inspect**.
+
+The backend URL is set in `chrome-extension/config.js` (`API_BASE_URL`). If you change it, also update `host_permissions` in `manifest.json`.
+
+Design, permissions and the manual test checklist are in [docs/chrome-extension.md](docs/chrome-extension.md).
+
+## Running the tests
+
+```bash
+# All Python tests (API, YouTube client, analytics, CORS, preprocessing, extension checks)
+python -m pytest -q
+
+# Extension unit tests only (Node.js 18+; pytest also runs these when node is on PATH)
+node --test tests/extension/*.test.mjs
+```
+
+The tests mock MLflow and the YouTube API, so they need no network access or credentials. They do need the NLTK corpora (see [Local backend setup](#local-backend-setup)).
+
+| Test file | Covers |
+|---|---|
+| `tests/test_text_preprocessing.py` | Shared NLTK preprocessing |
+| `tests/test_api_predict.py` | `/health`, `/model-info`, `/predict` |
+| `tests/test_youtube_client.py` | Pagination, 1,000-comment cap, error mapping, key handling |
+| `tests/test_analyze_video.py` | `/analyze-video` responses, analytics, caching |
+| `tests/test_cors.py` | `CORS_ORIGINS` parsing and middleware |
+| `tests/test_chrome_extension.py` | Manifest, no `innerHTML`, no secrets; runs the Node tests |
+| `tests/extension/*.test.mjs` | Video ID extraction, view-model formatting and error copy |
+
+## ML pipeline and model management
+
+The dataset contains English and multilingual Reddit comments with three labels: `-1` Negative, `0` Neutral, `1` Positive.
+
+| Split | Records |
+|---|---:|
+| Training | 29,434 |
+| Testing | 7,359 |
+| **Total** | **36,793** |
+
+The deployed model is a scikit-learn `LinearSVC` on TF-IDF features. Feature extraction and the classifier are packaged together in one MLflow model, so inference uses the same transformation as evaluation. Text cleaning (`src/features/text_preprocessing.py`) is shared between the training pipeline and the API. Evaluation reports per-class precision, recall and F1, plus accuracy, macro F1 and weighted F1. Macro F1 is the main metric because there are three classes.
+
+DVC tracks the pipeline stages (data ingestion, preprocessing, model evaluation, model registration):
+
+```bash
+dvc repro    # reproduce the pipeline
+dvc status   # check whether stages are up to date
+dvc push     # push tracked data and outputs to the GCS remote
+```
+
+MLflow (Cloud Run tracking server, Cloud SQL metadata store, Cloud Storage artifacts) tracks experiments and holds the model registry. The API loads `models:/youtube-sentiment-linear-svm@candidate` at startup and reports the version it resolved.
+
+## GKE deployment and CI/CD/CT
+
+The API runs on GKE Autopilot. Manifests are in `k8s/`:
+
+- `deployment.yaml`: Deployment `sentiment-api`, port 8000, health probes, config from the ConfigMap `sentiment-api-config` and the Secret `sentiment-api-secret`
+- `service.yaml`: ClusterIP Service `sentiment-api-service` (port 80 → 8000)
+- `hpa.yaml`: Horizontal Pod Autoscaler (1–2 replicas, CPU and memory targets)
+
+The Service is **internal to the cluster** (`http://sentiment-api-service`). No public endpoint exists yet; exposing one is Phase 3.
+
+`.github/workflows/mlops-cicd-ct.yaml` runs on pull requests to `main` and on pushes to `main`:
+
+1. **CI: Validate and Build**: installs API dependencies, byte-compiles `api/`, builds the Docker image.
+2. **Tests: Unit tests**: installs dev dependencies and NLTK corpora, runs `pytest`. This job runs alongside CI and does not yet block deployment.
+3. **CD: Deploy to GKE** (pushes to `main` only): authenticates with Workload Identity Federation, pushes a commit-SHA-tagged image to Artifact Registry, applies the manifests, and waits for the rollout.
+4. **CT: Test Deployed API**: runs a temporary curl Pod in the cluster that checks `/health`, `/model-info`, and a positive `/predict` result.
+
+The Docker build downloads the NLTK `stopwords` and `wordnet` corpora, checks the 198-word stopword list against a SHA-256 fingerprint and checks that WordNet is version 3.0. The build fails if either check fails.
 
 ## Repository structure
 
 ```text
 YouTube-Sentiment-Insights/
-├── .github/
-│   └── workflows/
-│       └── mlops-cicd-ct.yaml
+├── .github/workflows/mlops-cicd-ct.yaml   # CI, tests, CD, CT
 ├── api/
-│   ├── main.py
-│   └── schemas.py
-├── data/
-│   ├── raw/
-│   └── interim/
+│   ├── main.py             # FastAPI app: /health, /model-info, /predict, /analyze-video
+│   ├── schemas.py          # Pydantic request/response models
+│   ├── youtube_client.py   # YouTube Data API v3 client (httpx, async)
+│   └── analytics.py        # Batch scoring, aggregation, TTL cache
+├── chrome-extension/       # Manifest V3 side-panel extension (current)
+│   ├── manifest.json
+│   ├── background.js       # Service worker: opens the panel, tracks tab/video changes
+│   ├── video-id.js         # URL → video ID
+│   ├── sidepanel.html / sidepanel.css / sidepanel.js
+│   ├── view-model.js       # DOM-free formatting and error mapping
+│   ├── config.js           # Backend URL and request timeout
+│   └── vendor/chartjs/     # Chart.js 4 (vendored; MV3 forbids remote scripts)
 ├── docs/
+│   ├── architecture.md
+│   ├── api.md
+│   ├── chrome-extension.md
 │   └── troubleshooting/
-├── infrastructure/
-│   └── mlflow-server/
-├── k8s/
-│   ├── deployment.yaml
-│   ├── hpa.yaml
-│   └── service.yaml
-├── notebooks/
-├── scripts/
+├── infrastructure/mlflow-server/
+├── k8s/                    # deployment.yaml, service.yaml, hpa.yaml
+├── notebooks/              # EDA, preprocessing, BoW/TF-IDF, classification, MLflow
 ├── src/
-│   ├── data/
-│   └── model/
+│   ├── data/               # Ingestion and preprocessing stages
+│   ├── features/text_preprocessing.py   # Shared NLTK preprocessing
+│   └── model/              # Building, evaluation, registration
+├── tests/                  # pytest suite + tests/extension/*.test.mjs
+├── yt-chrome-plugin-frontend/   # Legacy frontend (unchanged)
 ├── Dockerfile
-├── dvc.yaml
-├── dvc.lock
-├── params.yaml
-├── requirements-api.txt
-├── requirements.txt
-├── setup.py
-└── README.md
+├── dvc.yaml / dvc.lock / params.yaml
+├── requirements.txt / requirements-api.txt / requirements-dev.txt
+└── pytest.ini
 ```
-
-## Current status and roadmap
-
-### Implemented
-
-- [x] Exploratory data analysis and text preprocessing experiments
-- [x] Bag-of-words and TF-IDF experiments
-- [x] Sentiment model training and evaluation
-- [x] MLflow experiment tracking and model registration
-- [x] DVC pipeline and remote storage integration with GCS
-- [x] FastAPI inference application with health, model-info, and predict endpoints
-- [x] Docker image build and publishing to Artifact Registry
-- [x] GKE Autopilot deployment with Kubernetes Service and HPA
-- [x] GitHub Actions CI/CD/CT using Workload Identity Federation
-- [x] Successful post-deployment tests of all three API endpoints from inside the cluster
-
-### Remaining improvements
-
-- [ ] Add centralized application and infrastructure dashboards/alerts
-- [ ] Add systematic prediction and data-drift monitoring
-- [ ] Define alert thresholds and an operational response process
-- [ ] Automate a governed model promotion and rollback process
-- [ ] Add broader automated unit and integration test coverage
-- [ ] Evaluate an authenticated HTTPS entry point if external API access is required
 
 ## Security notes
 
-- Keep `.env`, local DVC configuration, credentials, and Kubernetes secret values out of source control.
-- GitHub Actions uses Workload Identity Federation for Google Cloud authentication rather than a stored service-account key.
-- The current Kubernetes Service is `ClusterIP`; it is not directly exposed to the public internet.
+- `YOUTUBE_API_KEY` exists only on the backend. It is read from the environment or `.env`, sent in the `X-Goog-Api-Key` header (never in a URL), and never logged or returned in responses.
+- The extension contains no keys or credentials. It renders all API data with `textContent` and created elements; there is no `innerHTML`.
+- Keep `.env`, credentials, local DVC configuration, Kubernetes secret values and packaged extension builds (`*.zip`) out of source control.
+- GitHub Actions authenticates to Google Cloud with Workload Identity Federation, so no service-account key is stored.
+- The backend has **no authentication yet**. That is acceptable only on `localhost` and inside the cluster. Phase 3 adds authentication before any public exposure; CORS by itself does not provide authentication.
 
-## Learning goals
+## Further documentation
 
-This project is developed incrementally to demonstrate reproducible ML workflows and practical MLOps engineering: data and model versioning, experiment tracking, model packaging, cloud deployment, automated delivery, and operational monitoring.
+- [docs/architecture.md](docs/architecture.md): components, data flow, security model
+- [docs/api.md](docs/api.md): API contract and analytics definitions
+- [docs/chrome-extension.md](docs/chrome-extension.md): extension design, permissions, manual testing
+- [docs/troubleshooting/](docs/troubleshooting/): MLflow authentication and Cloud Run deployment notes

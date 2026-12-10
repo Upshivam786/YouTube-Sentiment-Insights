@@ -1,14 +1,29 @@
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import mlflow
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
 from mlflow.tracking import MlflowClient
 
-from api.schemas import PredictionRequest, PredictionResponse
+from api.analytics import TTLCache, analyze_comments
+from api.schemas import (
+    AnalyzeVideoRequest,
+    AnalyzeVideoResponse,
+    PredictionRequest,
+    PredictionResponse,
+)
+from api.youtube_client import (
+    MAX_COMMENTS,
+    YouTubeAPIError,
+    YouTubeClient,
+    get_youtube_api_key,
+)
 from src.features.text_preprocessing import (
     ensure_nltk_resources,
     preprocess_comment,
@@ -30,6 +45,15 @@ SENTIMENT_MAP = {
 
 model = None
 model_version = None
+
+ANALYZE_CACHE_TTL_SECONDS = float(os.getenv("ANALYZE_CACHE_TTL_SECONDS", "900"))
+ANALYZE_CACHE_MAX_ENTRIES = int(os.getenv("ANALYZE_CACHE_MAX_ENTRIES", "256"))
+
+# In-memory, per-process cache of /analyze-video results keyed by (video_id, order)
+analysis_cache = TTLCache(
+    ttl_seconds=ANALYZE_CACHE_TTL_SECONDS,
+    max_entries=ANALYZE_CACHE_MAX_ENTRIES,
+)
 
 
 @asynccontextmanager
@@ -82,6 +106,44 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+# Optional CORS. Off unless CORS_ORIGINS lists explicit origins (comma
+# separated), e.g. "chrome-extension://<extension-id>,http://localhost:3000".
+# The Chrome extension does not need this: extension pages with a matching
+# host permission are exempt from CORS. Wildcards are rejected.
+_ORIGIN_PATTERN = re.compile(r"^(https?|chrome-extension)://[^/\s*]+$")
+
+
+def parse_cors_origins(value):
+    origins = []
+    for raw in (value or "").split(","):
+        origin = raw.strip().rstrip("/")
+        if not origin:
+            continue
+        if "*" in origin:
+            raise ValueError(
+                "CORS_ORIGINS must list explicit origins; wildcards are not allowed."
+            )
+        if not _ORIGIN_PATTERN.match(origin):
+            raise ValueError(f"Invalid origin in CORS_ORIGINS: {origin!r}")
+        origins.append(origin)
+    return origins
+
+
+def configure_cors(application, origins):
+    if not origins:
+        return
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+        allow_credentials=False,
+        max_age=600,
+    )
+
+
+configure_cors(app, parse_cors_origins(os.getenv("CORS_ORIGINS")))
 
 
 @app.get("/health")
@@ -146,3 +208,68 @@ def predict_sentiment(request: PredictionRequest):
             status_code=500,
             detail=f"Prediction failed: {str(exc)}"
         ) from exc
+
+
+async def get_youtube_client():
+    """Provide a YouTube client configured from the environment."""
+    async with YouTubeClient(api_key=get_youtube_api_key()) as client:
+        yield client
+
+
+@app.post("/analyze-video", response_model=AnalyzeVideoResponse)
+async def analyze_video(
+    request: AnalyzeVideoRequest,
+    youtube: YouTubeClient = Depends(get_youtube_client),
+):
+    if model is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Model is not loaded."
+        )
+
+    cache_key = (request.video_id, request.order)
+    cached = analysis_cache.get(cache_key)
+    if cached is not None:
+        return cached.model_copy(update={"cached": True})
+
+    try:
+        result = await youtube.fetch_comments(
+            request.video_id, order=request.order
+        )
+    except YouTubeAPIError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"error": exc.code, "message": exc.message},
+        ) from None
+
+    base = {
+        "video_id": request.video_id,
+        "order": request.order,
+        "model_name": MODEL_NAME,
+        "model_version": model_version,
+        "comment_cap": MAX_COMMENTS,
+    }
+
+    if result.status == "comments_disabled":
+        response = AnalyzeVideoResponse(status="comments_disabled", **base)
+    else:
+        try:
+            # Preprocessing and batch prediction are CPU-bound
+            analytics = await run_in_threadpool(
+                analyze_comments, result.comments, model
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Sentiment analysis failed."
+            ) from exc
+
+        response = AnalyzeVideoResponse(
+            status="ok",
+            truncated=result.truncated,
+            **base,
+            **analytics,
+        )
+
+    analysis_cache.set(cache_key, response)
+    return response
