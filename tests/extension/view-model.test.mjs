@@ -6,6 +6,7 @@ import {
   breakdownRows,
   commentUrl,
   describeApiError,
+  describeAuthError,
   describeNetworkError,
   formatCount,
   formatNetScore,
@@ -77,4 +78,25 @@ test("describeNetworkError distinguishes timeouts", () => {
     "Request timed out");
   assert.match(describeNetworkError(new TypeError("Failed to fetch"), "http://localhost:8000").body,
     /localhost:8000/);
+});
+
+test("describeApiError covers auth and rate-limit responses", () => {
+  const unauth = describeApiError(401, { detail: { error: "unauthenticated", message: "x" } });
+  assert.equal(unauth.title, "Sign in required");
+  const forbidden = describeApiError(403, { detail: { error: "forbidden", message: "x" } });
+  assert.equal(forbidden.title, "Account not allowed");
+  const limited = describeApiError(429, { detail: { error: "rate_limited", message: "x" } });
+  assert.equal(limited.title, "Hourly limit reached");
+
+  // Status-only fallbacks (e.g. a load balancer or Cloud Armor response without our JSON).
+  assert.equal(describeApiError(401, null).title, "Sign in required");
+  assert.equal(describeApiError(403, null).title, "Account not allowed");
+  assert.equal(describeApiError(429, null).title, "Hourly limit reached");
+});
+
+test("describeAuthError maps sign-in failures", () => {
+  assert.equal(describeAuthError({ code: "not_configured" }).title, "Sign-in isn't set up");
+  assert.equal(describeAuthError({ code: "cancelled" }).title, "Sign-in cancelled");
+  assert.equal(describeAuthError({ code: "nonce_mismatch" }).title, "Sign-in failed");
+  assert.equal(describeAuthError(undefined).title, "Sign-in failed");
 });

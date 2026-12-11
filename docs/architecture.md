@@ -1,6 +1,6 @@
 # Architecture
 
-This page covers the video-analysis path added in Phases 1 and 2 and the security model around it. The training, MLflow and GKE platform are described in the [README](../README.md#ml-pipeline-and-model-management).
+This page covers the video-analysis path added in Phases 1 and 2, the production exposure added in Phase 3, and the security model around them. The training, MLflow and GKE platform are described in the [README](../README.md#ml-pipeline-and-model-management).
 
 ## Components
 
@@ -10,8 +10,25 @@ This page covers the video-analysis path added in Phases 1 and 2 and the securit
 | FastAPI app | `api/main.py` | Loads the model at startup, exposes the endpoints, caches results, maps errors |
 | YouTube client | `api/youtube_client.py` | Async `commentThreads.list` calls: pagination, 1,000-comment cap, error mapping |
 | Analytics | `api/analytics.py` | Preprocessing, one batch prediction per request, aggregation, `TTLCache` |
+| Authentication | `api/auth.py` | Google ID token verification, email allowlist, fail-closed startup checks |
+| Rate limit | `api/rate_limit.py` | Per-user sliding window on cache-miss analyses |
+| Edge (Phase 3) | `k8s/gateway.yaml`, `httproute.yaml`, `*policy.yaml` | HTTPS load balancer, path allowlist, `/health` health check, Cloud Armor, 90 s timeout |
 | Shared preprocessing | `src/features/text_preprocessing.py` | Text cleaning shared by training, `/predict` and `/analyze-video` |
 | Model | MLflow registry | `youtube-sentiment-linear-svm@candidate` (TF-IDF + `LinearSVC`) |
+
+## Production path (Phase 3)
+
+```mermaid
+flowchart LR
+    U[Side panel<br/>signed in with Google] -->|HTTPS + Bearer ID token| LB[Global external ALB<br/>GKE Gateway, sslip.io cert]
+    LB -->|Cloud Armor:<br/>per-IP throttle| R{HTTPRoute:<br/>4 API paths only}
+    R --> S[sentiment-api-service<br/>ClusterIP]
+    S --> API[FastAPI pods]
+    API -->|verify token + allowlist| G[Google signing certs]
+    SM[(Secret Manager<br/>youtube-api-key)] -->|CSI volume| API
+```
+
+HTTP on port 80 only redirects to HTTPS. The Service stays ClusterIP; the load balancer reaches pods through network endpoint groups.
 
 ## Request flow: `POST /analyze-video`
 
@@ -23,12 +40,14 @@ sequenceDiagram
     participant Y as YouTube Data API v3
     participant M as MLflow model (in memory)
 
-    P->>A: POST /analyze-video {video_id, order}
+    P->>A: POST /analyze-video {video_id, order} + Bearer token
+    A->>A: verify ID token, check allowlist (401 / 403)
     A->>C: get((video_id, order))
     alt cache hit (within 15 min)
         C-->>A: stored response
         A-->>P: 200, cached: true
     else cache miss
+        A->>A: per-user limit: 30 new analyses / hour (429)
         loop up to 10 pages × 100 comments
             A->>Y: GET commentThreads (X-Goog-Api-Key header)
             Y-->>A: page of top-level comments
@@ -54,9 +73,24 @@ Notes:
 
 ### Secrets
 
-- `YOUTUBE_API_KEY` exists only on the backend. Locally it comes from the git-ignored `.env` file; in GKE it comes from the `sentiment-api-secret` Kubernetes Secret, and Phase 3 moves it to Secret Manager.
+- The YouTube API key exists only on the backend. Locally it comes from the git-ignored `.env` file. In GKE (Phase 3) the Secret Manager add-on mounts it as a file (`YOUTUBE_API_KEY_FILE`), with read access granted on that one secret to the API's service account. The file is read on each request, so a rotated key needs no restart; a missing file means "not configured" rather than a silent fallback.
+- The extension's signing key (which fixes its ID) is kept outside the repository; only the public half is in `manifest.json`.
 - The key is sent in the `X-Goog-Api-Key` header, not as a `key=` query parameter, so it never appears in URLs, httpx logs or exception messages. `YouTubeClient.__repr__` hides it.
 - Network errors are logged by exception type only, and YouTube API errors by status and reason only.
+
+### Authentication and authorization
+
+- Protected endpoints need a Google ID token. `google-auth` checks the signature, expiry, issuer and audience; the token's email must be verified and on `AUTH_ALLOWED_EMAILS`. Missing or invalid tokens get `401`; valid tokens for other accounts get `403`.
+- Authentication runs before request validation and before any YouTube call, so unauthenticated traffic spends no quota.
+- **Fails closed:** in the default `google` mode the API won't start without audiences and an allowlist; if auth was never initialised, protected endpoints return `503`.
+- The OAuth consent screen is in *Testing* mode with only the allowed accounts as test users, a second gate in front of the allowlist.
+- CI's post-deployment test uses a short-lived ID token for the deploy service account (audience `sentiment-api-ct`), delivered to the test Pod on stdin.
+
+### Abuse and quota protection
+
+- Cloud Armor throttles each client IP at the load balancer (60 requests per minute, then `429`).
+- Each signed-in user can start 30 cache-miss analyses per hour (`429` with `Retry-After`). Counted per pod.
+- Only `/health`, `/model-info`, `/predict` and `/analyze-video` are routed publicly.
 
 ### What callers can see
 
@@ -66,22 +100,20 @@ Notes:
 
 ### CORS
 
-CORS is **off by default**. The extension doesn't need it: Chrome exempts an extension page from CORS for any origin listed in its `host_permissions`. `CORS_ORIGINS` accepts only an explicit comma-separated list of `http(s)://` or `chrome-extension://` origins. Wildcards are rejected at startup. Credentials are not allowed, and only `GET`/`POST` with `Content-Type` are permitted.
+CORS is **off by default**. The extension doesn't need it: Chrome exempts an extension page from CORS for any origin listed in its `host_permissions`. `CORS_ORIGINS` accepts only an explicit comma-separated list of `http(s)://` or `chrome-extension://` origins. Wildcards are rejected at startup. Cookies are not allowed, and only `GET`/`POST` with `Authorization` and `Content-Type` headers are permitted. CORS limits which browser pages can read responses; it is not authentication, which is why every protected endpoint checks the token.
 
 ### Extension
 
-- It contains no keys or credentials and can reach only YouTube and `http://localhost:8000` (see [chrome-extension.md](chrome-extension.md#permissions)).
+- It contains no keys or credentials and can reach only YouTube, `http://localhost:8000` and the production HTTPS host (see [chrome-extension.md](chrome-extension.md#permissions)).
+- The ID token is stored in `chrome.storage.session` (memory only, cleared when the browser closes) and sent only to the configured backend.
 - All API data, especially comment text, is rendered with `textContent` and created elements. A test fails the build if `innerHTML` appears.
 - Chart.js is vendored locally, because Manifest V3 forbids remote code.
 
-### Current limits (Phase 3 work)
+### Remaining limits
 
-| Gap today | Planned in Phase 3 |
+| Limit | Mitigation / next step |
 |---|---|
-| No authentication on the backend | Google ID tokens or IAP, designed together with the extension |
-| Backend is localhost or cluster-internal only | HTTPS through GKE Gateway/Ingress with a Google-managed certificate |
-| Key in a Kubernetes Secret | Google Secret Manager via Workload Identity (`sentiment-api-ksa`) |
-| No rate limiting; each cache miss uses YouTube quota | Cloud Armor and/or per-user rate limits |
-| CORS not configured | Restricted to the published extension origin, where needed |
-
-CORS controls which browser origins may read responses. It is not authentication: any non-browser client can call an open endpoint. The backend must not be exposed publicly until authentication is in place.
+| Rate-limit counts are per pod (up to 2× with 2 replicas) | Acceptable at this scale; a shared store (e.g. Memorystore) if replicas grow |
+| sslip.io hostname depends on a third-party DNS service | Move to a custom `api.<domain>` with its own certificate |
+| OAuth app in Testing mode (max 100 test users, consent re-prompts weekly) | Publish the app if access widens beyond a few people |
+| In-memory cache and limiter reset on pod restart | Acceptable; no persistent state is required |

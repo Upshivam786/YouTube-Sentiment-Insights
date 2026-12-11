@@ -1,6 +1,30 @@
 # API contract
 
-Base URL locally: `http://localhost:8000`. Inside the cluster: `http://sentiment-api-service`. FastAPI also serves interactive docs at `/docs` and the schema at `/openapi.json`. Models are defined in `api/schemas.py`.
+Base URL locally: `http://localhost:8000`. Inside the cluster: `http://sentiment-api-service`. Publicly (Phase 3): `https://<ip-with-dashes>.sslip.io`. FastAPI also serves interactive docs at `/docs` and the schema at `/openapi.json`, but the public load balancer routes only the four endpoints below. Models are defined in `api/schemas.py`.
+
+## Authentication
+
+`/health` is open. `/model-info`, `/predict` and `/analyze-video` require:
+
+```http
+Authorization: Bearer <Google ID token>
+```
+
+The token must be signed by Google, unexpired, issued for one of `AUTH_AUDIENCES`, and carry a verified `email` that is in `AUTH_ALLOWED_EMAILS` (case-insensitive). Authentication runs **before** request validation, so an unauthenticated request gets `401` even if its body is invalid.
+
+| HTTP | `detail.error` | Cause |
+|---|---|---|
+| 401 | `unauthenticated` | Header missing or malformed; token invalid, expired, wrong audience, or email unverified. Response includes `WWW-Authenticate: Bearer` |
+| 403 | `forbidden` | Valid token, but the email is not on the allowlist |
+| 503 | *(plain)* `"Authentication is not configured."` | Auth was never initialised (startup did not run); fails closed |
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUTH_MODE` | `google` | `disabled` skips authentication; local development only |
+| `AUTH_AUDIENCES` | — | Comma-separated accepted audiences (the extension's OAuth client ID, CI's `sentiment-api-ct`). Required in `google` mode |
+| `AUTH_ALLOWED_EMAILS` | — | Comma-separated full email addresses. Required in `google` mode; wildcards rejected |
+
+In `google` mode the API refuses to start if either list is empty. Verified tokens are cached by hash until shortly before they expire (at most 5 minutes). Tokens and emails are never logged.
 
 ## `GET /health`
 
@@ -71,6 +95,7 @@ YouTube-related errors use a structured `detail`:
 | HTTP | `detail.error` | Cause |
 |---|---|---|
 | 404 | `video_not_found` | YouTube `videoNotFound` or 404 |
+| 429 | `rate_limited` | Per-user limit of new analyses reached (see [Rate limit](#rate-limit)); `Retry-After` header in seconds |
 | 502 | `youtube_access_denied` | YouTube 403 or key/auth reasons (`keyInvalid`, `accessNotConfigured`, …) |
 | 502 | `youtube_unavailable` | Network error or YouTube 5xx |
 | 502 | `youtube_upstream_error` | Any other unexpected YouTube response |
@@ -96,6 +121,10 @@ Results are cached per process, keyed by `(video_id, order)`. Two settings contr
 | `ANALYZE_CACHE_MAX_ENTRIES` | `256` | Least recently used entries are evicted beyond this |
 
 Errors are never cached. To force a fresh fetch, wait for the entry to expire or restart the API.
+
+### Rate limit
+
+Each user (by token email) can start at most `ANALYZE_RATE_LIMIT_PER_HOUR` (default **30**) analyses per sliding hour that **miss the cache**. Cached results are always served. The count is kept per pod, so with 2 replicas the effective ceiling can be up to double. `0` disables the limit. Separately, Cloud Armor throttles each client IP at the load balancer (60 requests per minute), also answering `429`.
 
 ### Quota
 

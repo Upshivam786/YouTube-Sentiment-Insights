@@ -6,12 +6,14 @@ The extension in `chrome-extension/` is a Manifest V3 side panel. It analyzes th
 
 | File | Role |
 |---|---|
-| `manifest.json` | MV3 manifest: version 2.0.0, Chrome 116 or later, module service worker, side panel |
+| `manifest.json` | MV3 manifest: version 2.1.0, Chrome 116 or later, module service worker, side panel, fixed public `key` |
 | `background.js` | Service worker. Opens the panel when the toolbar icon is clicked, and sends a `tab-video-changed` message on URL changes, tab switches and window focus changes |
 | `video-id.js` | Extracts the 11-character video ID from a URL |
 | `sidepanel.html` / `.css` / `.js` | Panel UI: controls, loading and error states, results |
 | `view-model.js` | DOM-free helpers (number formatting, error-to-message mapping), unit-tested with Node |
-| `config.js` | `API_BASE_URL` (`http://localhost:8000`) and `REQUEST_TIMEOUT_MS` (60 s) |
+| `config.js` | `BACKEND` (`local` or `production`), each backend's URL and whether it needs sign-in, `GOOGLE_OAUTH_CLIENT_ID`, `REQUEST_TIMEOUT_MS` (60 s) |
+| `auth.js` | Google sign-in with `chrome.identity.launchWebAuthFlow`; token kept in `chrome.storage.session` |
+| `auth-utils.js` | Pure helpers: OAuth URL, redirect parsing with nonce check, token expiry; unit-tested with Node |
 | `vendor/chartjs/` | Chart.js 4, vendored with its license |
 
 ## Video detection
@@ -45,17 +47,42 @@ On any other page, such as the home page, search results, channels or playlists,
 
 Race handling: switching video cancels any request in flight and clears the results. Each request gets a sequence number, so a late response cannot overwrite a newer one. A response is also rejected if its `video_id` doesn't match the current video.
 
+## Sign-in (Phase 3)
+
+When the selected backend has `requiresAuth: true`, the panel shows **Sign in with Google**:
+
+1. `launchWebAuthFlow` opens Google's sign-in page for an OpenID Connect **ID token** (`response_type=id_token`, scope `openid email`, a random `nonce`). It redirects to `https://<extension-id>.chromiumapp.org/`.
+2. The panel checks the nonce and stores the token in `chrome.storage.session`. That storage is memory only and cleared when the browser closes.
+3. Each analysis sends `Authorization: Bearer <token>`. Shortly before the token expires (after about an hour), the panel refreshes it silently (`prompt=none`); if that fails, it shows the sign-in window again.
+4. On `401` the stored token is discarded. `403` means the account isn't on the backend's allowlist; **Sign out** lets you switch accounts.
+
+The request timeout starts only after sign-in finishes. The extension decodes the token only to show the email and to know when it expires; **the backend does all verification**.
+
+### Fixed extension ID
+
+The OAuth client's redirect URI contains the extension ID, so the ID must be the same everywhere. The public `key` in `manifest.json` fixes it: anyone who loads this folder unpacked gets the same ID. The matching private key is kept outside the repository, and `*.pem` files are git-ignored. It is needed only to package a `.crx`.
+
+### Switching to production
+
+After the static IP and OAuth client exist (see [phase3-deployment.md](phase3-deployment.md)):
+
+1. In `config.js`, set `production.baseUrl` to `https://<ip-with-dashes>.sslip.io`, set `GOOGLE_OAUTH_CLIENT_ID`, and set `BACKEND = "production"`.
+2. In `manifest.json`, replace the placeholder `https://0-0-0-0.sslip.io/*` with the real host.
+3. Reload the extension in `chrome://extensions`.
+
 ## Permissions
 
 | Permission | Why |
 |---|---|
 | `sidePanel` | Show the side panel |
 | `tabs` | Read the active tab's URL to detect the video |
-| `storage` | Remember the selected sort order |
+| `storage` | Remember the selected sort order (local) and the ID token (session only) |
+| `identity` | `launchWebAuthFlow` for Google sign-in |
 | `host_permissions: https://www.youtube.com/*` | YouTube pages |
 | `host_permissions: http://localhost:8000/*` | Call the local backend without needing CORS |
+| `host_permissions: https://<host>.sslip.io/*` | Call the production backend (placeholder `0-0-0-0` until the IP is reserved) |
 
-There are no content scripts, no remote code and no credentials. If `API_BASE_URL` changes (for example to the Phase 3 HTTPS backend), update `host_permissions` to match.
+There are no content scripts, no remote code and no credentials. Every `baseUrl` in `config.js` must be listed in `host_permissions`; a test checks this.
 
 ## Security
 

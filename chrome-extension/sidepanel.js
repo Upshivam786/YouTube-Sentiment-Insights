@@ -4,13 +4,16 @@
 // Security: every value from the API (comment text especially) is rendered
 // with textContent or created elements. Never use innerHTML here.
 
-import { API_BASE_URL, REQUEST_TIMEOUT_MS } from "./config.js";
+import { API_BASE_URL, REQUEST_TIMEOUT_MS, REQUIRES_AUTH } from "./config.js";
+import { AuthError } from "./auth-utils.js";
+import { getIdToken, signIn, signOut, signedInEmail } from "./auth.js";
 import { extractVideoId, isValidVideoId, isYouTubeUrl } from "./video-id.js";
 import {
   SENTIMENT_ORDER,
   breakdownRows,
   commentUrl,
   describeApiError,
+  describeAuthError,
   describeNetworkError,
   formatCount,
   formatDecimal,
@@ -26,6 +29,10 @@ const COMMENT_CLAMP_CHARS = 280;
 
 const els = {
   videoStatus: document.getElementById("video-status"),
+  authBar: document.getElementById("auth-bar"),
+  authStatus: document.getElementById("auth-status"),
+  signInButton: document.getElementById("sign-in-button"),
+  signOutButton: document.getElementById("sign-out-button"),
   form: document.getElementById("analyze-form"),
   orderSelect: document.getElementById("order-select"),
   analyzeButton: document.getElementById("analyze-button"),
@@ -128,6 +135,39 @@ function showError({ title, body }) {
   showMessage("error", title, body);
 }
 
+// --- Sign-in ------------------------------------------------------------------
+
+async function refreshAuth() {
+  if (!REQUIRES_AUTH) return;
+  let email = null;
+  try {
+    email = await signedInEmail();
+  } catch (error) {
+    console.warn("Could not read the sign-in state:", error);
+  }
+  els.authStatus.textContent = email ? `Signed in as ${email}` : "Not signed in";
+  els.signInButton.hidden = Boolean(email);
+  els.signOutButton.hidden = !email;
+}
+
+async function onSignIn() {
+  els.signInButton.disabled = true;
+  try {
+    await signIn({ interactive: true });
+    hideMessage();
+  } catch (error) {
+    showError(describeAuthError(error));
+  } finally {
+    els.signInButton.disabled = false;
+    await refreshAuth();
+  }
+}
+
+async function onSignOut() {
+  await signOut().catch(() => {});
+  await refreshAuth();
+}
+
 // --- Video detection ----------------------------------------------------------
 
 function renderVideoStatus() {
@@ -205,7 +245,7 @@ async function analyze(event) {
   const seq = state.requestSeq;
   const controller = new AbortController();
   state.controller = controller;
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let timer = null;
 
   clearResults();
   setBusy(true);
@@ -216,9 +256,19 @@ async function analyze(event) {
   );
 
   try {
+    const headers = { "Content-Type": "application/json" };
+    if (REQUIRES_AUTH) {
+      // May open the Google sign-in window, so the request timeout starts after it.
+      const token = await getIdToken({ interactive: true });
+      if (seq !== state.requestSeq) return;
+      headers.Authorization = `Bearer ${token}`;
+      refreshAuth();
+    }
+    timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
     const response = await fetch(`${API_BASE_URL}/analyze-video`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ video_id: videoId, order }),
       signal: controller.signal,
     });
@@ -233,6 +283,11 @@ async function analyze(event) {
     if (seq !== state.requestSeq) return; // superseded by navigation or a new request
 
     if (!response.ok) {
+      if (response.status === 401 && REQUIRES_AUTH) {
+        // The stored token was rejected (expired or revoked): forget it.
+        await signOut().catch(() => {});
+        refreshAuth();
+      }
       showError(describeApiError(response.status, payload));
     } else if (!payload || payload.video_id !== videoId) {
       showError({ title: "Unexpected response", body: "The backend returned data for a different video." });
@@ -241,9 +296,11 @@ async function analyze(event) {
     }
   } catch (error) {
     if (seq !== state.requestSeq) return;
-    showError(describeNetworkError(error, API_BASE_URL));
+    showError(error instanceof AuthError
+      ? describeAuthError(error)
+      : describeNetworkError(error, API_BASE_URL));
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
     if (seq === state.requestSeq) {
       state.controller = null;
       setBusy(false);
@@ -593,6 +650,13 @@ function hideTooltip() {
 
 async function init() {
   els.form.addEventListener("submit", analyze);
+
+  if (REQUIRES_AUTH) {
+    els.authBar.hidden = false;
+    els.signInButton.addEventListener("click", onSignIn);
+    els.signOutButton.addEventListener("click", onSignOut);
+    await refreshAuth();
+  }
 
   els.orderSelect.addEventListener("change", () => {
     const order = els.orderSelect.value;

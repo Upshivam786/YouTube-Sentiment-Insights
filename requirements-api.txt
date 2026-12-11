@@ -8,3 +8,4 @@ python-dotenv
 google-cloud-storage
 nltk==3.10.4
 httpx==0.29.0
+google-auth[requests]==2.63.1

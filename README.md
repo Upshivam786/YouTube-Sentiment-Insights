@@ -33,7 +33,9 @@ flowchart LR
     G -->|JSON| B
 ```
 
-The extension never calls YouTube directly and holds no API key. The backend keeps `YOUTUBE_API_KEY` server-side, fetches comments, scores them in one batch, and returns aggregated analytics. Results are cached in memory for 15 minutes per `(video_id, order)`.
+The extension never calls YouTube directly and holds no API key. The backend keeps the YouTube API key server-side, fetches comments, scores them in one batch, and returns aggregated analytics. Results are cached in memory for 15 minutes per `(video_id, order)`.
+
+From Phase 3, the production API is reached over HTTPS through a GKE Gateway (global external Application Load Balancer with Cloud Armor). Users sign in with Google in the extension; the API verifies the ID token and an email allowlist, and limits each user to 30 new analyses per hour.
 
 ### MLOps platform (Phase 0 and earlier)
 
@@ -65,9 +67,9 @@ See [docs/architecture.md](docs/architecture.md) for component responsibilities,
 | Phase | Scope | Status |
 |---|---|---|
 | **0** | Shared NLTK preprocessing (`src/features/text_preprocessing.py`) used by training and the API; NLTK corpora downloaded and verified at Docker build time; unit-test job in CI; pinned FastAPI/Starlette/Uvicorn | ✅ Merged into `main` and deployed to GKE |
-| **1** | `POST /analyze-video`: YouTube Data API v3 client, batch inference, analytics, TTL cache, safe error mapping | ✅ Implemented and unit-tested on `feat/phase2-chrome-extension`; deployed to GKE by CD once merged into `main` |
-| **2** | Manifest V3 Chrome side-panel extension in `chrome-extension/` | 🧪 Built and loaded locally. Manual tests 1–3 passed (public video, own channel, high-volume external video with the 1,000-comment cap, both sort orders, caching); Shorts, live streams and comments-disabled videos are still to be tested |
-| **3** | Production exposure: HTTPS (GKE Gateway/Ingress, managed certificate), Secret Manager for `YOUTUBE_API_KEY`, Workload Identity, backend authentication, CORS restriction, rate limiting / Cloud Armor, production extension config | ⏳ Upcoming |
+| **1** | `POST /analyze-video`: YouTube Data API v3 client, batch inference, analytics, TTL cache, safe error mapping | ✅ Merged into `main` (PR #2) and deployed to GKE |
+| **2** | Manifest V3 Chrome side-panel extension in `chrome-extension/` | ✅ Merged into `main` (PR #2). Built and loaded locally. Manual tests 1–3 passed (public video, own channel, high-volume external video with the 1,000-comment cap, both sort orders, caching); Shorts, live streams and comments-disabled videos are still to be tested |
+| **3** | Production exposure: HTTPS via GKE Gateway with a Google-managed certificate, YouTube key in Secret Manager, Google ID token auth with an email allowlist, per-user and Cloud Armor rate limits, extension sign-in | 🚧 Code, manifests and workflow on `feat/phase3-production-security`; GCP provisioning pending ([runbook](docs/phase3-deployment.md)) |
 | **4** | Model validation on real YouTube comments: labelled evaluation set versioned with DVC, metrics in MLflow, error analysis (emoji, slang, Hinglish, non-Latin text, sarcasm), retraining decision | ⏳ Upcoming |
 
 ### Phase 2 manual test plan
@@ -100,9 +102,19 @@ MLFLOW_TRACKING_PASSWORD=<password>
 # YouTube Data API v3 (required for /analyze-video only)
 YOUTUBE_API_KEY=<your key>
 
+# Authentication. The API refuses to start in the default "google" mode
+# unless AUTH_AUDIENCES and AUTH_ALLOWED_EMAILS are set. For local
+# development on localhost only, turn it off:
+AUTH_MODE=disabled
+# AUTH_MODE=google
+# AUTH_AUDIENCES=<oauth-client-id>.apps.googleusercontent.com
+# AUTH_ALLOWED_EMAILS=<you@example.com>
+
 # Optional
 # ANALYZE_CACHE_TTL_SECONDS=900   # 0 disables the /analyze-video cache
 # ANALYZE_CACHE_MAX_ENTRIES=256
+# ANALYZE_RATE_LIMIT_PER_HOUR=30  # new (cache-miss) analyses per user; 0 disables
+# YOUTUBE_API_KEY_FILE=           # read the key from a file instead (used in GKE)
 # CORS_ORIGINS=                   # comma-separated explicit origins; not needed by the extension
 ```
 
@@ -121,16 +133,18 @@ curl -s http://localhost:8000/health
 curl -s http://localhost:8000/model-info
 ```
 
-The API fails at startup if `MLFLOW_TRACKING_URI` or `MLFLOW_WORKSPACE` is missing, or if the NLTK corpora are not installed. If `YOUTUBE_API_KEY` is missing, the API still starts, but `/analyze-video` returns `503 youtube_api_not_configured`.
+The API fails at startup if `MLFLOW_TRACKING_URI` or `MLFLOW_WORKSPACE` is missing, if the NLTK corpora are not installed, or if `AUTH_MODE=google` (the default) is missing its audiences or allowlist. If the YouTube key is missing, the API still starts, but `/analyze-video` returns `503 youtube_api_not_configured`.
 
 ## API endpoints
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `GET` | `/health` | `{"status":"healthy","model_loaded":true}`, or `503` if the model is not loaded |
-| `GET` | `/model-info` | Model name, alias (`candidate`), resolved version, framework, algorithm |
-| `POST` | `/predict` | Sentiment for a single text |
-| `POST` | `/analyze-video` | Fetch up to 1,000 top-level comments for a video and return sentiment analytics |
+| Method | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | Open | `{"status":"healthy","model_loaded":true}`, or `503` if the model is not loaded |
+| `GET` | `/model-info` | Required | Model name, alias (`candidate`), resolved version, framework, algorithm |
+| `POST` | `/predict` | Required | Sentiment for a single text |
+| `POST` | `/analyze-video` | Required | Fetch up to 1,000 top-level comments for a video and return sentiment analytics |
+
+"Required" means `Authorization: Bearer <Google ID token>` for an allowlisted account when `AUTH_MODE=google`. Missing or invalid tokens get `401`, accounts not on the allowlist get `403`. With `AUTH_MODE=disabled` (local development only) no header is needed. Examples below assume local development.
 
 ### `POST /predict`
 
@@ -197,8 +211,11 @@ Errors:
 
 | HTTP | `detail.error` | Meaning |
 |---|---|---|
+| 401 | `unauthenticated` | Missing, invalid or expired Google ID token |
+| 403 | `forbidden` | Signed-in account is not on the allowlist |
 | 404 | `video_not_found` | Video does not exist or is not accessible |
-| 422 | *(FastAPI validation)* | Invalid `video_id` or `order` |
+| 422 | *(FastAPI validation)* | Invalid `video_id` or `order` (checked after authentication) |
+| 429 | `rate_limited` | More than 30 new (uncached) analyses in the last hour for this user; see `Retry-After` |
 | 500 | *(plain message)* | Preprocessing or batch prediction failed |
 | 502 | `youtube_access_denied` | YouTube refused access to the comments |
 | 502 | `youtube_unavailable` | Network error or YouTube 5xx |
@@ -214,11 +231,11 @@ The full contract, including how scores are calculated, is in [docs/api.md](docs
 
 ## Chrome extension
 
-The extension is in `chrome-extension/` (Manifest V3, version 2.0.0, Chrome 116 or later). The older `yt-chrome-plugin-frontend/` is a legacy frontend and is not part of this work.
+The extension is in `chrome-extension/` (Manifest V3, version 2.1.0, Chrome 116 or later). The older `yt-chrome-plugin-frontend/` is a legacy frontend and is not part of this work.
 
 Load it unpacked:
 
-1. Start the backend on `http://localhost:8000` (see above).
+1. Start the backend on `http://localhost:8000` (see above). With the default `BACKEND = "local"`, the extension sends no token, so run the local API with `AUTH_MODE=disabled`.
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the `chrome-extension/` folder.
 4. Open a YouTube video, then click the extension's toolbar icon to open the side panel.
@@ -226,7 +243,7 @@ Load it unpacked:
 
 After editing extension files, click the reload icon on the extension card in `chrome://extensions` and reopen the side panel. To debug the panel, right-click inside it and choose **Inspect**.
 
-The backend URL is set in `chrome-extension/config.js` (`API_BASE_URL`). If you change it, also update `host_permissions` in `manifest.json`.
+`chrome-extension/config.js` selects the backend: `BACKEND = "local"` (`http://localhost:8000`, no sign-in) or `"production"` (the GKE HTTPS endpoint, Google sign-in required). With sign-in on, the panel shows **Sign in with Google**. The fixed `key` in `manifest.json` gives the extension the same ID on every machine, which the OAuth redirect URL depends on. Every backend URL must also be in `host_permissions`.
 
 Design, permissions and the manual test checklist are in [docs/chrome-extension.md](docs/chrome-extension.md).
 
@@ -249,8 +266,10 @@ The tests mock MLflow and the YouTube API, so they need no network access or cre
 | `tests/test_youtube_client.py` | Pagination, 1,000-comment cap, error mapping, key handling |
 | `tests/test_analyze_video.py` | `/analyze-video` responses, analytics, caching |
 | `tests/test_cors.py` | `CORS_ORIGINS` parsing and middleware |
+| `tests/test_auth.py` | Auth settings, ID token checks, allowlist, 401/403 on endpoints |
+| `tests/test_rate_limit.py` | Sliding-window limiter, 429 on `/analyze-video`, cache hits not counted |
 | `tests/test_chrome_extension.py` | Manifest, no `innerHTML`, no secrets; runs the Node tests |
-| `tests/extension/*.test.mjs` | Video ID extraction, view-model formatting and error copy |
+| `tests/extension/*.test.mjs` | Video ID extraction, view-model formatting and error copy, sign-in helpers |
 
 ## ML pipeline and model management
 
@@ -281,15 +300,16 @@ The API runs on GKE Autopilot. Manifests are in `k8s/`:
 - `deployment.yaml`: Deployment `sentiment-api`, port 8000, health probes, config from the ConfigMap `sentiment-api-config` and the Secret `sentiment-api-secret`
 - `service.yaml`: ClusterIP Service `sentiment-api-service` (port 80 → 8000)
 - `hpa.yaml`: Horizontal Pod Autoscaler (1–2 replicas, CPU and memory targets)
+- Phase 3: `gateway.yaml` (HTTPS + HTTP→HTTPS redirect), `httproute.yaml` (only the four API paths), `healthcheckpolicy.yaml` (`/health`), `backendpolicy.yaml` (Cloud Armor, 90 s timeout), `secretproviderclass.yaml` (YouTube key from Secret Manager)
 
-The Service is **internal to the cluster** (`http://sentiment-api-service`). No public endpoint exists yet; exposing one is Phase 3.
+The Service stays ClusterIP. Until the Phase 3 GCP resources exist, the API is reachable only inside the cluster (`http://sentiment-api-service`).
 
 `.github/workflows/mlops-cicd-ct.yaml` runs on pull requests to `main` and on pushes to `main`:
 
 1. **CI: Validate and Build**: installs API dependencies, byte-compiles `api/`, builds the Docker image.
-2. **Tests: Unit tests**: installs dev dependencies and NLTK corpora, runs `pytest`. This job runs alongside CI and does not yet block deployment.
-3. **CD: Deploy to GKE** (pushes to `main` only): authenticates with Workload Identity Federation, pushes a commit-SHA-tagged image to Artifact Registry, applies the manifests, and waits for the rollout.
-4. **CT: Test Deployed API**: runs a temporary curl Pod in the cluster that checks `/health`, `/model-info`, and a positive `/predict` result.
+2. **Tests: Unit tests**: installs dev dependencies and NLTK corpora, runs `pytest` (including the Node extension tests). CD waits for this job.
+3. **CD: Deploy to GKE** (pushes to `main` only): authenticates with Workload Identity Federation, pushes a commit-SHA-tagged image to Artifact Registry, applies the manifests, then applies the Deployment with the new image already set, and waits for the rollout.
+4. **CT: Test Deployed API**: mints a short-lived ID token for the deploy service account and runs a temporary curl Pod in the cluster. It checks that `/health` is open, that protected endpoints return 401 without a token, and that with the token `/model-info` returns 200, an invalid `/analyze-video` ID returns 422, and `/predict` returns a positive result. The token reaches the Pod on stdin, never in its spec.
 
 The Docker build downloads the NLTK `stopwords` and `wordnet` corpora, checks the 198-word stopword list against a SHA-256 fingerprint and checks that WordNet is version 3.0. The build fails if either check fails.
 
@@ -302,22 +322,26 @@ YouTube-Sentiment-Insights/
 │   ├── main.py             # FastAPI app: /health, /model-info, /predict, /analyze-video
 │   ├── schemas.py          # Pydantic request/response models
 │   ├── youtube_client.py   # YouTube Data API v3 client (httpx, async)
-│   └── analytics.py        # Batch scoring, aggregation, TTL cache
+│   ├── analytics.py        # Batch scoring, aggregation, TTL cache
+│   ├── auth.py             # Google ID token verification + email allowlist
+│   └── rate_limit.py       # Per-user sliding-window limit
 ├── chrome-extension/       # Manifest V3 side-panel extension (current)
 │   ├── manifest.json
 │   ├── background.js       # Service worker: opens the panel, tracks tab/video changes
 │   ├── video-id.js         # URL → video ID
 │   ├── sidepanel.html / sidepanel.css / sidepanel.js
 │   ├── view-model.js       # DOM-free formatting and error mapping
-│   ├── config.js           # Backend URL and request timeout
+│   ├── auth.js / auth-utils.js   # Google sign-in (launchWebAuthFlow) and token helpers
+│   ├── config.js           # Backend selection, OAuth client ID, request timeout
 │   └── vendor/chartjs/     # Chart.js 4 (vendored; MV3 forbids remote scripts)
 ├── docs/
 │   ├── architecture.md
 │   ├── api.md
 │   ├── chrome-extension.md
+│   ├── phase3-deployment.md
 │   └── troubleshooting/
 ├── infrastructure/mlflow-server/
-├── k8s/                    # deployment.yaml, service.yaml, hpa.yaml
+├── k8s/                    # deployment, service, hpa + gateway, routes, policies, secret provider
 ├── notebooks/              # EDA, preprocessing, BoW/TF-IDF, classification, MLflow
 ├── src/
 │   ├── data/               # Ingestion and preprocessing stages
@@ -333,15 +357,18 @@ YouTube-Sentiment-Insights/
 
 ## Security notes
 
-- `YOUTUBE_API_KEY` exists only on the backend. It is read from the environment or `.env`, sent in the `X-Goog-Api-Key` header (never in a URL), and never logged or returned in responses.
-- The extension contains no keys or credentials. It renders all API data with `textContent` and created elements; there is no `innerHTML`.
-- Keep `.env`, credentials, local DVC configuration, Kubernetes secret values and packaged extension builds (`*.zip`) out of source control.
+- The YouTube API key exists only on the backend: in GKE it is mounted from Secret Manager (`YOUTUBE_API_KEY_FILE`), locally it comes from `.env`. It is sent in the `X-Goog-Api-Key` header (never in a URL), and never logged or returned in responses.
+- Protected endpoints require a Google ID token: signature, expiry, issuer and audience are verified with `google-auth`, the email must be verified and on the allowlist. Authentication fails closed: in `google` mode the API won't start without its audiences and allowlist.
+- Each user can start at most 30 new analyses per hour; Cloud Armor throttles each IP at the load balancer.
+- Only `/health`, `/model-info`, `/predict` and `/analyze-video` are routed publicly; `/docs` and `/openapi.json` are not.
+- The extension contains no keys or credentials; its ID token lives in `chrome.storage.session` (memory only). It renders all API data with `textContent` and created elements; there is no `innerHTML`.
+- Keep `.env`, credentials, local DVC configuration, Kubernetes secret values, extension signing keys (`*.pem`) and packaged builds (`*.zip`, `*.crx`) out of source control. Allowlisted emails live only in the cluster ConfigMap.
 - GitHub Actions authenticates to Google Cloud with Workload Identity Federation, so no service-account key is stored.
-- The backend has **no authentication yet**. That is acceptable only on `localhost` and inside the cluster. Phase 3 adds authentication before any public exposure; CORS by itself does not provide authentication.
 
 ## Further documentation
 
 - [docs/architecture.md](docs/architecture.md): components, data flow, security model
 - [docs/api.md](docs/api.md): API contract and analytics definitions
-- [docs/chrome-extension.md](docs/chrome-extension.md): extension design, permissions, manual testing
+- [docs/chrome-extension.md](docs/chrome-extension.md): extension design, permissions, sign-in, manual testing
+- [docs/phase3-deployment.md](docs/phase3-deployment.md): Phase 3 GCP provisioning runbook
 - [docs/troubleshooting/](docs/troubleshooting/): MLflow authentication and Cloud Run deployment notes

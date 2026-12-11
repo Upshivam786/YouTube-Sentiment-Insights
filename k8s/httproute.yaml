@@ -1,0 +1,38 @@
+# Routes for sentiment-api-gateway.
+#
+# Only the API's own endpoints are exposed. Everything else, including
+# FastAPI's /docs and /openapi.json, gets 404 from the load balancer.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sentiment-api-route
+  namespace: default
+spec:
+  parentRefs:
+    - name: sentiment-api-gateway
+      sectionName: https
+  rules:
+    - matches:
+        - path: { type: Exact, value: /health }
+        - path: { type: Exact, value: /model-info }
+        - path: { type: Exact, value: /predict }
+        - path: { type: Exact, value: /analyze-video }
+      backendRefs:
+        - name: sentiment-api-service
+          port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sentiment-api-http-redirect
+  namespace: default
+spec:
+  parentRefs:
+    - name: sentiment-api-gateway
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

@@ -17,6 +17,10 @@ env:
   AR_REPOSITORY: sentiment-analysis
   IMAGE_NAME: youtube-sentiment-api
   GKE_CLUSTER: sentiment-analysis-gke
+  # Audience of the ID token CT uses to call the protected endpoints. Must be
+  # listed in AUTH_AUDIENCES, and the deploy service account's email in
+  # AUTH_ALLOWED_EMAILS (ConfigMap sentiment-api-config).
+  CT_TOKEN_AUDIENCE: sentiment-api-ct
 
 jobs:
 
@@ -29,10 +33,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -53,7 +57,7 @@ jobs:
           docker build -t youtube-sentiment-api:ci .
 
   # ==========================================
-  # Tests - Unit tests (informational; does not gate CD yet)
+  # Tests - Unit tests (must pass before CD)
   # ==========================================
   test:
     name: Tests - Unit tests
@@ -61,10 +65,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -92,7 +96,7 @@ jobs:
   cd:
     name: CD - Deploy to GKE
     runs-on: ubuntu-latest
-    needs: ci
+    needs: [ci, test]
 
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 
@@ -102,16 +106,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
-      - name:   Set up Google Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
         with:
           install_components: 'gke-gcloud-auth-plugin'
 
@@ -136,14 +140,21 @@ jobs:
 
       - name: Apply Kubernetes manifests
         run: |
-          kubectl apply -f k8s/deployment.yaml
+          kubectl apply -f k8s/secretproviderclass.yaml
           kubectl apply -f k8s/service.yaml
           kubectl apply -f k8s/hpa.yaml
+          kubectl apply -f k8s/healthcheckpolicy.yaml
+          kubectl apply -f k8s/backendpolicy.yaml
+          kubectl apply -f k8s/gateway.yaml
+          kubectl apply -f k8s/httproute.yaml
 
       - name: Deploy new application image
         run: |
-          kubectl set image deployment/sentiment-api \
-            sentiment-api="$IMAGE_URI"
+          # Apply the Deployment with the new image already substituted, so
+          # pods are never rolled back to the tag written in the manifest.
+          grep -q 'image: .*/youtube-sentiment-api:' k8s/deployment.yaml
+          sed "s|image: .*/youtube-sentiment-api:.*|image: ${IMAGE_URI}|" k8s/deployment.yaml \
+            | kubectl apply -f -
 
       - name: Verify deployment rollout
         run: |
@@ -163,14 +174,20 @@ jobs:
       id-token: write
 
     steps:
+      # Also mints a short-lived Google ID token for the deploy service
+      # account, used to call the authenticated endpoints. The action masks it.
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
+        id: auth
+        uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ env.CT_TOKEN_AUDIENCE }}
+          id_token_include_email: true
 
       - name: Set up Google Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+        uses: google-github-actions/setup-gcloud@v3
         with:
           install_components: 'gke-gcloud-auth-plugin'
 
@@ -181,8 +198,11 @@ jobs:
             --project "$PROJECT_ID"
 
       - name: Test deployed API through Kubernetes Service
+        env:
+          CT_TOKEN: ${{ steps.auth.outputs.id_token }}
         run: |
-          kubectl run sentiment-api-ct-test \
+          # The token is passed on stdin, so it is not stored in the Pod spec.
+          printf '%s\n' "$CT_TOKEN" | kubectl run sentiment-api-ct-test \
             --rm -i \
             --pod-running-timeout=120s \
             --timeout=180s \
@@ -190,24 +210,33 @@ jobs:
             --image=curlimages/curl:8.12.1 \
             --command -- sh -c '
               set -e
+              read -r TOKEN
+              [ -n "$TOKEN" ] || { echo "No ID token received"; exit 1; }
+              BASE=http://sentiment-api-service
+              AUTH="Authorization: Bearer $TOKEN"
+              JSON="Content-Type: application/json"
 
-              echo "Testing health endpoint..."
-              curl -fsS http://sentiment-api-service/health
+              check() {
+                name="$1"; want="$2"; shift 2
+                got=$(curl -s -o /dev/null -w "%{http_code}" "$@")
+                echo "$name: HTTP $got (expected $want)"
+                [ "$got" = "$want" ]
+              }
 
-              echo ""
-              echo "Testing model information..."
-              curl -fsS http://sentiment-api-service/model-info
+              check "GET /health without token" 200 "$BASE/health"
+              check "GET /model-info without token" 401 "$BASE/model-info"
+              check "POST /predict without token" 401 -X POST "$BASE/predict" \
+                -H "$JSON" -d "{\"text\":\"hello\"}"
+              check "POST /analyze-video without token" 401 -X POST "$BASE/analyze-video" \
+                -H "$JSON" -d "{\"video_id\":\"invalid\"}"
+              check "GET /model-info" 200 -H "$AUTH" "$BASE/model-info"
+              check "POST /analyze-video with invalid ID" 422 -X POST "$BASE/analyze-video" \
+                -H "$AUTH" -H "$JSON" -d "{\"video_id\":\"invalid\"}"
 
-              echo ""
               echo "Testing sentiment prediction..."
-
-              RESPONSE=$(curl -fsS -X POST \
-                http://sentiment-api-service/predict \
-                -H "Content-Type: application/json" \
+              RESPONSE=$(curl -fsS -X POST "$BASE/predict" -H "$AUTH" -H "$JSON" \
                 -d "{\"text\":\"This video is really helpful and informative\"}")
-
               echo "$RESPONSE"
-
               echo "$RESPONSE" | grep -q "\"sentiment\":\"Positive\""
 
               echo ""

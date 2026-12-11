@@ -1,0 +1,33 @@
+# Public HTTPS entry point: a global external Application Load Balancer.
+#
+# Prerequisites (created once with gcloud; see docs/phase3-deployment.md):
+#   - Global static IP address "sentiment-api-ip"
+#   - Certificate Manager map "sentiment-api-certmap" holding a Google-managed
+#     certificate for <ip-with-dashes>.sslip.io
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: sentiment-api-gateway
+  namespace: default
+  annotations:
+    networking.gke.io/certmap: sentiment-api-certmap
+spec:
+  gatewayClassName: gke-l7-global-external-managed
+  addresses:
+    - type: NamedAddress
+      value: sentiment-api-ip
+  listeners:
+    # TLS is terminated with the certificate map above.
+    - name: https
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Same
+    # Plain HTTP only redirects to HTTPS (see httproute.yaml).
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same

@@ -1,0 +1,23 @@
+# Backend settings for the load balancer.
+#
+# - timeoutSec: an analysis can fetch 10 pages from YouTube (10 s timeout
+#   each) and score up to 1,000 comments, so allow well over the default 30 s.
+#   The extension gives up after 60 s.
+# - securityPolicy: Cloud Armor policy with a per-IP rate limit, created once
+#   with gcloud (see docs/phase3-deployment.md).
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: sentiment-api-backend-policy
+  namespace: default
+spec:
+  default:
+    timeoutSec: 90
+    securityPolicy: sentiment-api-armor
+    logging:
+      enabled: true
+      sampleRate: 1000000
+  targetRef:
+    group: ""
+    kind: Service
+    name: sentiment-api-service

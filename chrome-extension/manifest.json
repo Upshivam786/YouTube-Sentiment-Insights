@@ -1,13 +1,20 @@
 {
   "manifest_version": 3,
   "name": "YouTube Sentiment Insights",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Analyze the sentiment of a YouTube video's comments in the side panel.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA33BC4AjsFpQM2XWBKyuKULMaqAHDrQaFZ02tWLT1e8gAMFaIoJVsBSOZ/IFhhldte7Wshv43NhRMs2BMw2WEgOqSWuJAopedacjZFf6IYSeAFxDAIzL40G6ZG0fILdNqngMfprNjDdcLDuO9szLqMtiBmd08TMq0FspkJMnPwU1OusAueAc+gjKGjlCOke4ZLUAvOmqnyob8v34xw86RkN1uyq7swa8fgFwMwHfG/lTR9CvdHf289VEa+k2ux81g9cB/cerxsbv5HkzlrI65i7hSi4VVv1K2GlpOM1kDAnen1bUxhlPCWozm6nrWvgCd9B21yLB4wXeU8j32wbpczQIDAQAB",
   "minimum_chrome_version": "116",
-  "permissions": ["sidePanel", "tabs", "storage"],
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "storage",
+    "identity"
+  ],
   "host_permissions": [
     "https://www.youtube.com/*",
-    "http://localhost:8000/*"
+    "http://localhost:8000/*",
+    "https://0-0-0-0.sslip.io/*"
   ],
   "background": {
     "service_worker": "background.js",

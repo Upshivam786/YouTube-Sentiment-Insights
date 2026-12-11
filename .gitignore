@@ -149,3 +149,8 @@ __pycache__/
 
 # Packaged Chrome extension build (local only)
 /youtube-insights-extension.zip
+/chrome-extension.zip
+
+# Extension signing keys and packaged builds (never commit private keys)
+*.pem
+*.crx

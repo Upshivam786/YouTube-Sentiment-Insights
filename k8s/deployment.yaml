@@ -27,6 +27,15 @@ spec:
                 name: sentiment-api-config
             - secretRef:
                 name: sentiment-api-secret
+          env:
+            # Read from the Secret Manager volume below; takes precedence over
+            # any YOUTUBE_API_KEY environment variable.
+            - name: YOUTUBE_API_KEY_FILE
+              value: /var/secrets/youtube/youtube-api-key
+          volumeMounts:
+            - name: youtube-api-key
+              mountPath: /var/secrets/youtube
+              readOnly: true
           resources:
             requests:
               cpu: 500m
@@ -50,3 +59,10 @@ spec:
               path: /health
               port: 8000
             periodSeconds: 20
+      volumes:
+        - name: youtube-api-key
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: sentiment-api-secrets

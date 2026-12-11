@@ -227,6 +227,7 @@ def test_missing_api_key_fails_without_network():
 
 
 def test_api_key_is_read_from_environment(monkeypatch):
+    monkeypatch.delenv(yt.YOUTUBE_API_KEY_FILE_ENV, raising=False)
     monkeypatch.setenv(yt.YOUTUBE_API_KEY_ENV, "  env-key  ")
     assert yt.get_youtube_api_key() == "env-key"
 
@@ -234,6 +235,27 @@ def test_api_key_is_read_from_environment(monkeypatch):
     assert yt.get_youtube_api_key() is None
 
     monkeypatch.delenv(yt.YOUTUBE_API_KEY_ENV)
+    assert yt.get_youtube_api_key() is None
+
+
+def test_api_key_file_takes_precedence_over_environment(monkeypatch, tmp_path):
+    key_file = tmp_path / "youtube-api-key"
+    key_file.write_text("  file-key\n")
+    monkeypatch.setenv(yt.YOUTUBE_API_KEY_ENV, "env-key")
+    monkeypatch.setenv(yt.YOUTUBE_API_KEY_FILE_ENV, str(key_file))
+    assert yt.get_youtube_api_key() == "file-key"
+
+    key_file.write_text("rotated-key")  # re-read on each call
+    assert yt.get_youtube_api_key() == "rotated-key"
+
+
+@pytest.mark.parametrize("contents", [None, "", "  \n"])
+def test_missing_or_empty_key_file_means_not_configured(monkeypatch, tmp_path, contents):
+    key_file = tmp_path / "youtube-api-key"
+    if contents is not None:
+        key_file.write_text(contents)
+    monkeypatch.setenv(yt.YOUTUBE_API_KEY_ENV, "env-key")  # no silent fallback
+    monkeypatch.setenv(yt.YOUTUBE_API_KEY_FILE_ENV, str(key_file))
     assert yt.get_youtube_api_key() is None
 
 

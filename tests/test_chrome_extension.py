@@ -4,6 +4,8 @@ These guard the rules the extension must keep: least-privilege permissions,
 no remote scripts, no HTML-injection sinks and no API keys or secrets.
 """
 
+import base64
+import hashlib
 import json
 import re
 import shutil
@@ -31,10 +33,11 @@ def manifest():
 def test_manifest_is_mv3_with_expected_permissions():
     m = manifest()
     assert m["manifest_version"] == 3
-    assert sorted(m["permissions"]) == ["sidePanel", "storage", "tabs"]
+    assert sorted(m["permissions"]) == ["identity", "sidePanel", "storage", "tabs"]
     assert m["host_permissions"] == [
         "https://www.youtube.com/*",
         "http://localhost:8000/*",
+        "https://0-0-0-0.sslip.io/*",
     ]
     assert m["background"] == {"service_worker": "background.js", "type": "module"}
     assert m["side_panel"]["default_path"] == "sidepanel.html"
@@ -47,10 +50,42 @@ def test_manifest_references_existing_files():
         assert (EXT / rel).is_file(), rel
 
 
-def test_backend_url_is_covered_by_host_permissions():
+def test_every_backend_url_is_covered_by_host_permissions():
     config = (EXT / "config.js").read_text()
-    base = re.search(r'API_BASE_URL\s*=\s*"([^"]+)"', config).group(1)
-    assert f"{base.rstrip('/')}/*" in manifest()["host_permissions"]
+    bases = re.findall(r'baseUrl:\s*"([^"]+)"', config)
+    assert len(bases) == 2
+    for base in bases:
+        assert f"{base.rstrip('/')}/*" in manifest()["host_permissions"], base
+
+
+def test_production_backend_uses_https_and_requires_auth():
+    config = (EXT / "config.js").read_text()
+    production = re.search(r"production:\s*\{(.*?)\}", config, re.S).group(1)
+    assert re.search(r'baseUrl:\s*"https://', production)
+    assert re.search(r"requiresAuth:\s*true", production)
+
+
+def test_manifest_key_is_a_public_key_with_a_stable_id():
+    key = manifest()["key"]
+    der = base64.b64decode(key, validate=True)
+    assert der.startswith(bytes.fromhex("30820122300d06092a864886f70d0101010500"))  # RSA public key
+    extension_id = hashlib.sha256(der).hexdigest()[:32].translate(
+        str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+    assert re.fullmatch(r"[a-p]{32}", extension_id)
+
+
+def test_no_private_keys_in_extension():
+    for path in EXT.rglob("*"):
+        if path.is_file() and VENDOR not in path.parents:
+            assert path.suffix not in {".pem", ".crx"}, path.name
+            if path.suffix in {".js", ".json", ".html", ".css", ".md"}:
+                assert "PRIVATE KEY" not in path.read_text(), path.name
+
+
+def test_id_token_is_kept_in_session_storage_only():
+    code = (EXT / "auth.js").read_text()
+    assert "chrome.storage.session" in code
+    assert "chrome.storage.local" not in code
 
 
 def test_html_loads_only_local_scripts():

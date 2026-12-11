@@ -106,6 +106,33 @@ const ERROR_COPY = {
     title: "YouTube returned an error",
     body: "The YouTube API returned an unexpected error.",
   },
+  unauthenticated: {
+    title: "Sign in required",
+    body: "Sign in with an allowed Google account, then try again.",
+  },
+  forbidden: {
+    title: "Account not allowed",
+    body: "This Google account isn't on the backend's allowlist. Sign out and use an allowed account.",
+  },
+  rate_limited: {
+    title: "Hourly limit reached",
+    body: "You've started too many new analyses this hour. Cached results still work; try a new video later.",
+  },
+};
+
+const AUTH_ERROR_COPY = {
+  not_configured: {
+    title: "Sign-in isn't set up",
+    body: "Set GOOGLE_OAUTH_CLIENT_ID in config.js and reload the extension.",
+  },
+  cancelled: {
+    title: "Sign-in cancelled",
+    body: "Sign in with Google to analyze comments.",
+  },
+  interaction_required: {
+    title: "Sign in required",
+    body: "Click \"Sign in with Google\" to continue.",
+  },
 };
 
 function shortText(value) {
@@ -128,6 +155,15 @@ export function describeApiError(status, payload) {
     };
   }
 
+  if (status === 401) {
+    return { ...ERROR_COPY.unauthenticated };
+  }
+  if (status === 403) {
+    return { ...ERROR_COPY.forbidden };
+  }
+  if (status === 429) {
+    return { ...ERROR_COPY.rate_limited };
+  }
   if (status === 422) {
     return {
       title: "Invalid request",
@@ -143,6 +179,16 @@ export function describeApiError(status, payload) {
   return {
     title: "Analysis failed",
     body: shortText(detail) || `The backend returned HTTP ${status}.`,
+  };
+}
+
+// Map an AuthError (by code) from the sign-in flow to a { title, body } message.
+export function describeAuthError(error) {
+  const copy = AUTH_ERROR_COPY[error?.code];
+  if (copy) return { ...copy };
+  return {
+    title: "Sign-in failed",
+    body: "Google sign-in didn't complete. Try again.",
   };
 }
 

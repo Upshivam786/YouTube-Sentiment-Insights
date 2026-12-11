@@ -11,7 +11,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from mlflow.tracking import MlflowClient
 
+from api import auth
 from api.analytics import TTLCache, analyze_comments
+from api.auth import AuthenticatedUser, TokenVerifier, load_auth_settings, require_user
+from api.rate_limit import SlidingWindowRateLimiter
 from api.schemas import (
     AnalyzeVideoRequest,
     AnalyzeVideoResponse,
@@ -55,6 +58,13 @@ analysis_cache = TTLCache(
     max_entries=ANALYZE_CACHE_MAX_ENTRIES,
 )
 
+# Per-user cap on cache-miss analyses (each one spends YouTube API quota).
+ANALYZE_RATE_LIMIT_PER_HOUR = int(os.getenv("ANALYZE_RATE_LIMIT_PER_HOUR", "30"))
+analysis_rate_limiter = SlidingWindowRateLimiter(
+    limit=ANALYZE_RATE_LIMIT_PER_HOUR,
+    window_seconds=3600,
+)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -63,6 +73,10 @@ async def lifespan(app: FastAPI):
     # Fail fast if the NLTK corpora used for preprocessing are missing.
     # They are installed at image build time; nothing is downloaded here.
     ensure_nltk_resources()
+
+    # Fail fast (closed) if authentication is misconfigured.
+    auth.verifier = TokenVerifier(load_auth_settings())
+    print(f"Authentication mode: {auth.verifier.settings.mode}")
 
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI")
     workspace = os.getenv("MLFLOW_WORKSPACE")
@@ -98,6 +112,7 @@ async def lifespan(app: FastAPI):
 
     model = None
     model_version = None
+    auth.verifier = None
 
 
 app = FastAPI(
@@ -137,7 +152,7 @@ def configure_cors(application, origins):
         CORSMiddleware,
         allow_origins=origins,
         allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Authorization", "Content-Type"],
         allow_credentials=False,
         max_age=600,
     )
@@ -161,7 +176,7 @@ def health_check():
 
 
 @app.get("/model-info")
-def get_model_info():
+def get_model_info(user: AuthenticatedUser = Depends(require_user)):
     if model is None:
         raise HTTPException(
             status_code=503,
@@ -178,7 +193,10 @@ def get_model_info():
 
 
 @app.post("/predict", response_model=PredictionResponse)
-def predict_sentiment(request: PredictionRequest):
+def predict_sentiment(
+    request: PredictionRequest,
+    user: AuthenticatedUser = Depends(require_user),
+):
     if model is None:
         raise HTTPException(
             status_code=503,
@@ -219,6 +237,7 @@ async def get_youtube_client():
 @app.post("/analyze-video", response_model=AnalyzeVideoResponse)
 async def analyze_video(
     request: AnalyzeVideoRequest,
+    user: AuthenticatedUser = Depends(require_user),
     youtube: YouTubeClient = Depends(get_youtube_client),
 ):
     if model is None:
@@ -231,6 +250,21 @@ async def analyze_video(
     cached = analysis_cache.get(cache_key)
     if cached is not None:
         return cached.model_copy(update={"cached": True})
+
+    # Only cache misses count: they are what spend YouTube API quota.
+    retry_after = analysis_rate_limiter.acquire(user.email)
+    if retry_after:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "error": "rate_limited",
+                "message": (
+                    f"Limit of {analysis_rate_limiter.limit} new video analyses "
+                    "per hour reached. Cached results are still available."
+                ),
+            },
+            headers={"Retry-After": str(int(retry_after))},
+        )
 
     try:
         result = await youtube.fetch_comments(
