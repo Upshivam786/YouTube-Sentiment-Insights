@@ -1,6 +1,6 @@
 # API contract
 
-Base URL locally: `http://localhost:8000`. Inside the cluster: `http://sentiment-api-service`. Publicly (Phase 3): `https://<ip-with-dashes>.sslip.io`. FastAPI also serves interactive docs at `/docs` and the schema at `/openapi.json`, but the public load balancer routes only the four endpoints below. Models are defined in `api/schemas.py`.
+Base URL locally: `http://localhost:8000`. Inside the cluster: `http://sentiment-api-service`. Publicly (Phase 3): `https://sentiment-api.vipani.ai` (GKE Ingress; **live**). FastAPI also serves interactive docs at `/docs` and the schema at `/openapi.json` in-process, but the public load balancer routes only the four exact paths below — every other path (including `/docs` and `/openapi.json`) returns `404` at the load balancer. Models are defined in `api/schemas.py`.
 
 ## Authentication
 
@@ -124,7 +124,7 @@ Errors are never cached. To force a fresh fetch, wait for the entry to expire or
 
 ### Rate limit
 
-Each user (by token email) can start at most `ANALYZE_RATE_LIMIT_PER_HOUR` (default **30**) analyses per sliding hour that **miss the cache**. Cached results are always served. The count is kept per pod, so with 2 replicas the effective ceiling can be up to double. `0` disables the limit. Separately, Cloud Armor throttles each client IP at the load balancer (60 requests per minute), also answering `429`.
+Each user (by token email) can start at most `ANALYZE_RATE_LIMIT_PER_HOUR` (default **30**) analyses per sliding hour that **miss the cache**. Cached results are always served. The count is kept per pod, so with 2 replicas the effective ceiling can be up to double. `0` disables the limit. This application-level limit is the only abuse protection; the GKE Ingress does not configure Cloud Armor.
 
 ### Quota
 

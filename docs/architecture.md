@@ -12,23 +12,25 @@ This page covers the video-analysis path added in Phases 1 and 2, the production
 | Analytics | `api/analytics.py` | Preprocessing, one batch prediction per request, aggregation, `TTLCache` |
 | Authentication | `api/auth.py` | Google ID token verification, email allowlist, fail-closed startup checks |
 | Rate limit | `api/rate_limit.py` | Per-user sliding window on cache-miss analyses |
-| Edge (Phase 3) | `k8s/gateway.yaml`, `httproute.yaml`, `*policy.yaml` | HTTPS load balancer, path allowlist, `/health` health check, Cloud Armor, 90 s timeout |
+| Edge (Phase 3) | `k8s/ingress.yaml`, `frontendconfig.yaml`, `backendconfig.yaml` | GKE Ingress (external ALB): HTTPS, exact-path allowlist, HTTP→HTTPS redirect, `/health` health check, 90 s timeout |
 | Shared preprocessing | `src/features/text_preprocessing.py` | Text cleaning shared by training, `/predict` and `/analyze-video` |
 | Model | MLflow registry | `youtube-sentiment-linear-svm@candidate` (TF-IDF + `LinearSVC`) |
 
 ## Production path (Phase 3)
 
+Public exposure uses a GKE Ingress (`gce` class) against the existing static IP `sentiment-api-ip` (`8.232.10.154`) and pre-shared certificate `sentiment-api-cert`, on host `sentiment-api.vipani.ai`. The endpoint is **live**: `GET /health` returns `200` over HTTPS, HTTP redirects to HTTPS, and the protected paths return `401` without a token.
+
 ```mermaid
 flowchart LR
-    U[Side panel<br/>signed in with Google] -->|HTTPS + Bearer ID token| LB[Global external ALB<br/>GKE Gateway, sslip.io cert]
-    LB -->|Cloud Armor:<br/>per-IP throttle| R{HTTPRoute:<br/>4 API paths only}
+    U[Side panel<br/>signed in with Google] -->|HTTPS + Bearer ID token| LB[Global external ALB<br/>GKE Ingress, sentiment-api-cert]
+    LB -->|FrontendConfig:<br/>HTTP 80 → 301 HTTPS| R{Ingress:<br/>4 exact API paths only}
     R --> S[sentiment-api-service<br/>ClusterIP]
     S --> API[FastAPI pods]
     API -->|verify token + allowlist| G[Google signing certs]
     SM[(Secret Manager<br/>youtube-api-key)] -->|CSI volume| API
 ```
 
-HTTP on port 80 only redirects to HTTPS. The Service stays ClusterIP; the load balancer reaches pods through network endpoint groups.
+HTTP on port 80 only redirects to HTTPS (FrontendConfig). The Service stays ClusterIP; the load balancer reaches pods through network endpoint groups (NEGs), configured by the BackendConfig (90 s timeout, `/health` check on port 8000, access logging). Abuse protection is application-level only — no Cloud Armor.
 
 ## Request flow: `POST /analyze-video`
 
@@ -88,9 +90,8 @@ Notes:
 
 ### Abuse and quota protection
 
-- Cloud Armor throttles each client IP at the load balancer (60 requests per minute, then `429`).
-- Each signed-in user can start 30 cache-miss analyses per hour (`429` with `Retry-After`). Counted per pod.
-- Only `/health`, `/model-info`, `/predict` and `/analyze-video` are routed publicly.
+- Each signed-in user can start 30 cache-miss analyses per hour (`429` with `Retry-After`). Counted per pod. This is the only abuse limit; the Ingress does not configure Cloud Armor.
+- Only `/health`, `/model-info`, `/predict` and `/analyze-video` are routed publicly, each as an exact path. Everything else (including `/docs` and `/openapi.json`) gets a 404 from the load balancer.
 
 ### What callers can see
 
@@ -114,6 +115,6 @@ CORS is **off by default**. The extension doesn't need it: Chrome exempts an ext
 | Limit | Mitigation / next step |
 |---|---|
 | Rate-limit counts are per pod (up to 2× with 2 replicas) | Acceptable at this scale; a shared store (e.g. Memorystore) if replicas grow |
-| sslip.io hostname depends on a third-party DNS service | Move to a custom `api.<domain>` with its own certificate |
+| Public hostname `sentiment-api.vipani.ai` needs a DNS A record to the static IP, and a valid certificate, before it serves | One-time DNS and certificate setup (see [phase3-deployment.md](phase3-deployment.md)) |
 | OAuth app in Testing mode (max 100 test users, consent re-prompts weekly) | Publish the app if access widens beyond a few people |
 | In-memory cache and limiter reset on pod restart | Acceptable; no persistent state is required |

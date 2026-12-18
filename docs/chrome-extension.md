@@ -11,7 +11,7 @@ The extension in `chrome-extension/` is a Manifest V3 side panel. It analyzes th
 | `video-id.js` | Extracts the 11-character video ID from a URL |
 | `sidepanel.html` / `.css` / `.js` | Panel UI: controls, loading and error states, results |
 | `view-model.js` | DOM-free helpers (number formatting, error-to-message mapping), unit-tested with Node |
-| `config.js` | `BACKEND` (`local` or `production`), each backend's URL and whether it needs sign-in, `GOOGLE_OAUTH_CLIENT_ID`, `REQUEST_TIMEOUT_MS` (60 s) |
+| `config.js` | `BACKEND` (`local` or `production`), each backend's URL and whether it needs sign-in, `GOOGLE_OAUTH_CLIENT_ID`, `REQUEST_TIMEOUT_MS` (120 s) |
 | `auth.js` | Google sign-in with `chrome.identity.launchWebAuthFlow`; token kept in `chrome.storage.session` |
 | `auth-utils.js` | Pure helpers: OAuth URL, redirect parsing with nonce check, token expiry; unit-tested with Node |
 | `vendor/chartjs/` | Chart.js 4, vendored with its license |
@@ -33,7 +33,7 @@ On any other page, such as the home page, search results, channels or playlists,
 ## Panel behaviour
 
 1. The panel shows the detected video ID. The sort order (**Top (relevance)** or **Newest (time)**) is saved in `chrome.storage.local`.
-2. **Analyze comments** sends `{video_id, order}` and shows a loading message until the response arrives or the 60 s timeout passes.
+2. **Analyze comments** sends `{video_id, order}` and shows a loading message until the response arrives or the 120 s timeout passes. The timeout is kept above the 90 s backend/load-balancer timeout so a slow but valid response is not aborted client-side first.
 3. The results are shown as:
    - badges for sort order, comment count, and "Cached result"
    - notices for truncation (more than 1,000 comments) and unscored comments
@@ -64,11 +64,14 @@ The OAuth client's redirect URI contains the extension ID, so the ID must be the
 
 ### Switching to production
 
-After the static IP and OAuth client exist (see [phase3-deployment.md](phase3-deployment.md)):
+`config.js` and `manifest.json` already target the production host `https://sentiment-api.vipani.ai`, and `GOOGLE_OAUTH_CLIENT_ID` is set. The public endpoint is **live**, and authorized users have signed in and successfully analyzed videos through the production extension. To build the production extension:
 
-1. In `config.js`, set `production.baseUrl` to `https://<ip-with-dashes>.sslip.io`, set `GOOGLE_OAUTH_CLIENT_ID`, and set `BACKEND = "production"`.
-2. In `manifest.json`, replace the placeholder `https://0-0-0-0.sslip.io/*` with the real host.
-3. Reload the extension in `chrome://extensions`.
+1. In `config.js`, set `BACKEND = "production"` (it ships as `"local"` for development).
+2. Reload the extension in `chrome://extensions`.
+
+The signed-in account must be both a Google OAuth **test user** and on the backend's `AUTH_ALLOWED_EMAILS` allowlist; see [user-onboarding.md](user-onboarding.md).
+
+To produce a shippable copy without editing the tracked source, copy `chrome-extension/` to a build directory under `dist/` (git-ignored) and set `BACKEND = "production"` in the copy only, leaving the committed `config.js` as `"local"`. Keep extension signing keys (`*.pem`) and packaged archives (`*.zip`, `*.crx`) out of source control.
 
 ## Permissions
 
@@ -80,7 +83,7 @@ After the static IP and OAuth client exist (see [phase3-deployment.md](phase3-de
 | `identity` | `launchWebAuthFlow` for Google sign-in |
 | `host_permissions: https://www.youtube.com/*` | YouTube pages |
 | `host_permissions: http://localhost:8000/*` | Call the local backend without needing CORS |
-| `host_permissions: https://<host>.sslip.io/*` | Call the production backend (placeholder `0-0-0-0` until the IP is reserved) |
+| `host_permissions: https://sentiment-api.vipani.ai/*` | Call the production backend |
 
 There are no content scripts, no remote code and no credentials. Every `baseUrl` in `config.js` must be listed in `host_permissions`; a test checks this.
 

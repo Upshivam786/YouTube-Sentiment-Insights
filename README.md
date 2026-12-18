@@ -16,6 +16,7 @@ An end-to-end MLOps project that classifies the sentiment of YouTube comments an
 - [GKE deployment and CI/CD/CT](#gke-deployment-and-cicdct)
 - [Repository structure](#repository-structure)
 - [Security notes](#security-notes)
+- [Known limitations](#known-limitations)
 - [Further documentation](#further-documentation)
 
 ## Architecture
@@ -35,7 +36,7 @@ flowchart LR
 
 The extension never calls YouTube directly and holds no API key. The backend keeps the YouTube API key server-side, fetches comments, scores them in one batch, and returns aggregated analytics. Results are cached in memory for 15 minutes per `(video_id, order)`.
 
-From Phase 3, the production API is reached over HTTPS through a GKE Gateway (global external Application Load Balancer with Cloud Armor). Users sign in with Google in the extension; the API verifies the ID token and an email allowlist, and limits each user to 30 new analyses per hour.
+From Phase 3, the production API is reached over HTTPS at **`https://sentiment-api.vipani.ai`** through a **GKE Ingress** (a global external Application Load Balancer, configured by `BackendConfig` and `FrontendConfig`). Users sign in with Google in the extension; the API verifies the ID token and an email allowlist, and limits each user to 30 new analyses per hour. Abuse protection is application-level only — there is no Cloud Armor policy.
 
 ### MLOps platform (Phase 0 and earlier)
 
@@ -69,7 +70,7 @@ See [docs/architecture.md](docs/architecture.md) for component responsibilities,
 | **0** | Shared NLTK preprocessing (`src/features/text_preprocessing.py`) used by training and the API; NLTK corpora downloaded and verified at Docker build time; unit-test job in CI; pinned FastAPI/Starlette/Uvicorn | ✅ Merged into `main` and deployed to GKE |
 | **1** | `POST /analyze-video`: YouTube Data API v3 client, batch inference, analytics, TTL cache, safe error mapping | ✅ Merged into `main` (PR #2) and deployed to GKE |
 | **2** | Manifest V3 Chrome side-panel extension in `chrome-extension/` | ✅ Merged into `main` (PR #2). Built and loaded locally. Manual tests 1–3 passed (public video, own channel, high-volume external video with the 1,000-comment cap, both sort orders, caching); Shorts, live streams and comments-disabled videos are still to be tested |
-| **3** | Production exposure: HTTPS via GKE Gateway with a Google-managed certificate, YouTube key in Secret Manager, Google ID token auth with an email allowlist, per-user and Cloud Armor rate limits, extension sign-in | 🚧 Code, manifests and workflow on `feat/phase3-production-security`; GCP provisioning pending ([runbook](docs/phase3-deployment.md)) |
+| **3** | Production exposure: HTTPS via a **GKE Ingress** (external Application Load Balancer) with a pre-shared certificate, YouTube key in Secret Manager, Google ID-token auth with an email allowlist, per-user rate limiting, extension sign-in | 🟢 **Live** at `https://sentiment-api.vipani.ai`. Unauthenticated requests are rejected (`401`); authorized users have signed in and analyzed videos through the extension. The automated unauthorized-user `403` test is not yet verified (see [Known limitations](#known-limitations)). Runbook: [docs/phase3-deployment.md](docs/phase3-deployment.md) |
 | **4** | Model validation on real YouTube comments: labelled evaluation set versioned with DVC, metrics in MLflow, error analysis (emoji, slang, Hinglish, non-Latin text, sarcasm), retraining decision | ⏳ Upcoming |
 
 ### Phase 2 manual test plan
@@ -283,7 +284,7 @@ The dataset contains English and multilingual Reddit comments with three labels:
 
 The deployed model is a scikit-learn `LinearSVC` on TF-IDF features. Feature extraction and the classifier are packaged together in one MLflow model, so inference uses the same transformation as evaluation. Text cleaning (`src/features/text_preprocessing.py`) is shared between the training pipeline and the API. Evaluation reports per-class precision, recall and F1, plus accuracy, macro F1 and weighted F1. Macro F1 is the main metric because there are three classes.
 
-DVC tracks the pipeline stages (data ingestion, preprocessing, model evaluation, model registration):
+DVC tracks the five pipeline stages — data ingestion, preprocessing, model building, model evaluation, and model registration (see [docs/ml-pipeline.md](docs/ml-pipeline.md) for inputs, outputs and parameters):
 
 ```bash
 dvc repro    # reproduce the pipeline
@@ -300,9 +301,9 @@ The API runs on GKE Autopilot. Manifests are in `k8s/`:
 - `deployment.yaml`: Deployment `sentiment-api`, port 8000, health probes, config from the ConfigMap `sentiment-api-config` and the Secret `sentiment-api-secret`
 - `service.yaml`: ClusterIP Service `sentiment-api-service` (port 80 → 8000)
 - `hpa.yaml`: Horizontal Pod Autoscaler (1–2 replicas, CPU and memory targets)
-- Phase 3: `gateway.yaml` (HTTPS + HTTP→HTTPS redirect), `httproute.yaml` (only the four API paths), `healthcheckpolicy.yaml` (`/health`), `backendpolicy.yaml` (Cloud Armor, 90 s timeout), `secretproviderclass.yaml` (YouTube key from Secret Manager)
+- **Phase 3 (production exposure):** `ingress.yaml` (GKE Ingress, `gce` class; static IP `sentiment-api-ip`, pre-shared certificate `sentiment-api-cert`, four exact API paths only), `frontendconfig.yaml` (HTTP→HTTPS 301 redirect), `backendconfig.yaml` (90 s timeout, `/health:8000` health check, access logging), `secretproviderclass.yaml` (YouTube key from Secret Manager)
 
-The Service stays ClusterIP. Until the Phase 3 GCP resources exist, the API is reachable only inside the cluster (`http://sentiment-api-service`).
+The Service stays ClusterIP; the load balancer reaches the pods through container-native network endpoint groups (NEGs). The earlier GKE Gateway API manifests (`gateway.yaml`, `httproute.yaml`, `healthcheckpolicy.yaml`, `backendpolicy.yaml`) are retained for history but are **no longer the active deployment path**. See [docs/phase3-deployment.md](docs/phase3-deployment.md).
 
 `.github/workflows/mlops-cicd-ct.yaml` runs on pull requests to `main` and on pushes to `main`:
 
@@ -341,7 +342,7 @@ YouTube-Sentiment-Insights/
 │   ├── phase3-deployment.md
 │   └── troubleshooting/
 ├── infrastructure/mlflow-server/
-├── k8s/                    # deployment, service, hpa + gateway, routes, policies, secret provider
+├── k8s/                    # deployment, service, hpa + ingress, frontend/backend config, secret provider (and retained legacy gateway manifests)
 ├── notebooks/              # EDA, preprocessing, BoW/TF-IDF, classification, MLflow
 ├── src/
 │   ├── data/               # Ingestion and preprocessing stages
@@ -359,16 +360,31 @@ YouTube-Sentiment-Insights/
 
 - The YouTube API key exists only on the backend: in GKE it is mounted from Secret Manager (`YOUTUBE_API_KEY_FILE`), locally it comes from `.env`. It is sent in the `X-Goog-Api-Key` header (never in a URL), and never logged or returned in responses.
 - Protected endpoints require a Google ID token: signature, expiry, issuer and audience are verified with `google-auth`, the email must be verified and on the allowlist. Authentication fails closed: in `google` mode the API won't start without its audiences and allowlist.
-- Each user can start at most 30 new analyses per hour; Cloud Armor throttles each IP at the load balancer.
-- Only `/health`, `/model-info`, `/predict` and `/analyze-video` are routed publicly; `/docs` and `/openapi.json` are not.
+- Each signed-in user can start at most 30 new (cache-miss) analyses per hour. This application-level limit (`api/rate_limit.py`) is the only abuse protection; **no Cloud Armor policy** is configured.
+- Only `/health`, `/model-info`, `/predict` and `/analyze-video` are routed publicly, each as an exact path; any other path (including `/docs` and `/openapi.json`) returns `404` at the load balancer.
 - The extension contains no keys or credentials; its ID token lives in `chrome.storage.session` (memory only). It renders all API data with `textContent` and created elements; there is no `innerHTML`.
 - Keep `.env`, credentials, local DVC configuration, Kubernetes secret values, extension signing keys (`*.pem`) and packaged builds (`*.zip`, `*.crx`) out of source control. Allowlisted emails live only in the cluster ConfigMap.
 - GitHub Actions authenticates to Google Cloud with Workload Identity Federation, so no service-account key is stored.
 
+A fuller treatment is in [docs/security.md](docs/security.md).
+
+## Known limitations
+
+- **Unauthorized-user `403` not independently verified.** Protected endpoints correctly reject unauthenticated and invalid-token requests (`401`), verified in-cluster and over the public endpoint. The complementary case — a *valid* Google ID token for an email **not** on the allowlist receiving `403` — is covered by unit tests (`tests/test_auth.py`) but has **not** been reproduced as an end-to-end test against the live API, because minting a real Google ID token for an unlisted identity requires IAM permissions not currently granted. Treat live `403` enforcement as designed-and-unit-tested, not yet end-to-end verified.
+- **Extension manual testing is partial.** Authorized users have signed in and successfully analyzed videos through the extension. Several scenarios remain unverified: Shorts, live streams, comments-disabled videos, very-low-comment videos, navigating between videos with the panel open, and the backend-down error (see [docs/chrome-extension.md](docs/chrome-extension.md#manual-test-checklist)).
+- **Model trained on Reddit data.** Performance on real YouTube comments (emoji, slang, Hinglish, non-Latin text, sarcasm) is the subject of Phase 4 and is not yet measured.
+- **Per-pod state.** The rate-limit counter and the result cache live in each pod's memory, so with two replicas the effective per-user ceiling can be up to double, and both reset on pod restart.
+- **OAuth app in Testing mode.** The Google OAuth consent screen is in *Testing*, so only configured test users can sign in (max 100), and consent re-prompts periodically.
+
 ## Further documentation
 
+- [docs/README.md](docs/README.md): documentation index
 - [docs/architecture.md](docs/architecture.md): components, data flow, security model
 - [docs/api.md](docs/api.md): API contract and analytics definitions
+- [docs/development.md](docs/development.md): local development, environment variables, running the pipeline and tests
+- [docs/ml-pipeline.md](docs/ml-pipeline.md): the five DVC stages, parameters, and MLflow model tracking
 - [docs/chrome-extension.md](docs/chrome-extension.md): extension design, permissions, sign-in, manual testing
-- [docs/phase3-deployment.md](docs/phase3-deployment.md): Phase 3 GCP provisioning runbook
+- [docs/user-onboarding.md](docs/user-onboarding.md): adding a user to the OAuth test users and the email allowlist
+- [docs/security.md](docs/security.md): secrets, authentication, authorization, and abuse protection
+- [docs/phase3-deployment.md](docs/phase3-deployment.md): production HTTPS (GKE Ingress) runbook
 - [docs/troubleshooting/](docs/troubleshooting/): MLflow authentication and Cloud Run deployment notes
