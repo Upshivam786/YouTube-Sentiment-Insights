@@ -2,8 +2,9 @@
 
 Security notes
 --------------
-* The API key is read from the environment (``YOUTUBE_API_KEY``) by
-  :func:`get_youtube_api_key`; it is never hardcoded or logged.
+* The API key is read by :func:`get_youtube_api_key` from the file named by
+  ``YOUTUBE_API_KEY_FILE`` (a Secret Manager volume in GKE) or, failing that,
+  from ``YOUTUBE_API_KEY`` (local development). It is never hardcoded or logged.
 * The key is sent in the ``X-Goog-Api-Key`` header rather than as a ``key=``
   query parameter, so it never appears in request URLs (and therefore not in
   httpx logs or exception messages that include the URL).
@@ -17,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -24,6 +26,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 YOUTUBE_API_KEY_ENV = "YOUTUBE_API_KEY"
+YOUTUBE_API_KEY_FILE_ENV = "YOUTUBE_API_KEY_FILE"
 COMMENT_THREADS_URL = "https://www.googleapis.com/youtube/v3/commentThreads"
 
 PAGE_SIZE = 100
@@ -40,7 +43,22 @@ AUTH_REASONS = {"keyInvalid", "keyExpired", "accessNotConfigured", "forbidden",
 
 
 def get_youtube_api_key() -> str | None:
-    """Return the YouTube API key from the environment, or ``None``."""
+    """Return the YouTube API key, or ``None`` if it is not configured.
+
+    ``YOUTUBE_API_KEY_FILE`` wins when set; the file is read on each call, so a
+    rotated secret is picked up without a restart. If the file is missing or
+    empty, the key is treated as not configured (no fallback), so a broken
+    mount is noticed instead of silently using an older key.
+    """
+    key_file = os.getenv(YOUTUBE_API_KEY_FILE_ENV, "").strip()
+    if key_file:
+        try:
+            key = Path(key_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            logger.warning("Could not read %s: %s", YOUTUBE_API_KEY_FILE_ENV,
+                           type(exc).__name__)
+            return None
+        return key or None
     key = os.getenv(YOUTUBE_API_KEY_ENV, "").strip()
     return key or None
 

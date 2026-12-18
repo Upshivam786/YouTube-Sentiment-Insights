@@ -1,0 +1,22 @@
+# Load balancer health check. The default checks "/", which returns 404 on
+# this API, so the backends would be marked unhealthy without this policy.
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: sentiment-api-healthcheck
+  namespace: default
+spec:
+  default:
+    checkIntervalSec: 15
+    timeoutSec: 5
+    healthyThreshold: 1
+    unhealthyThreshold: 3
+    config:
+      type: HTTP
+      httpHealthCheck:
+        port: 8000
+        requestPath: /health
+  targetRef:
+    group: ""
+    kind: Service
+    name: sentiment-api-service

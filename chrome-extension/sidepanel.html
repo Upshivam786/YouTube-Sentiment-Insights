@@ -14,6 +14,11 @@
     <header class="panel-header">
       <h1>Sentiment Insights</h1>
       <p id="video-status" class="video-status" aria-live="polite">Looking for a YouTube video…</p>
+      <div id="auth-bar" class="auth-bar" hidden>
+        <span id="auth-status" class="auth-status" aria-live="polite"></span>
+        <button id="sign-in-button" class="secondary-button" type="button">Sign in with Google</button>
+        <button id="sign-out-button" class="link-button" type="button" hidden>Sign out</button>
+      </div>
     </header>
 
     <form id="analyze-form" class="controls">

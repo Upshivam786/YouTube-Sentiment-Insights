@@ -1,0 +1,57 @@
+# Public HTTPS entry point: a global external Application Load Balancer,
+# provisioned by the GKE Ingress controller ("gce" class).
+#
+# Reuses infrastructure created once out of band (see docs/phase3-deployment.md):
+#   - Global static IP address "sentiment-api-ip" (8.232.10.154)
+#   - Pre-shared Compute SSL certificate "sentiment-api-cert"
+#     (for sentiment-api.vipani.ai)
+#
+# Only the API's own endpoints are routed. Any other path, including FastAPI's
+# /docs and /openapi.json, has no path rule and falls through to the GCE
+# default backend, which returns 404 at the load balancer.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentiment-api-ingress
+  namespace: default
+  annotations:
+    # GKE Ingress is selected by annotation, not spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
+    kubernetes.io/ingress.global-static-ip-name: "sentiment-api-ip"
+    # Keep HTTP listening so the FrontendConfig can 301-redirect it to HTTPS.
+    kubernetes.io/ingress.allow-http: "true"
+    ingress.gcp.kubernetes.io/pre-shared-cert: "sentiment-api-cert"
+    networking.gke.io/v1beta1.FrontendConfig: "sentiment-api-frontend"
+spec:
+  rules:
+    - host: sentiment-api.vipani.ai
+      http:
+        paths:
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: sentiment-api-service
+                port:
+                  number: 80
+          - path: /model-info
+            pathType: Exact
+            backend:
+              service:
+                name: sentiment-api-service
+                port:
+                  number: 80
+          - path: /predict
+            pathType: Exact
+            backend:
+              service:
+                name: sentiment-api-service
+                port:
+                  number: 80
+          - path: /analyze-video
+            pathType: Exact
+            backend:
+              service:
+                name: sentiment-api-service
+                port:
+                  number: 80

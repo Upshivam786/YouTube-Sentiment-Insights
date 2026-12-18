@@ -1,0 +1,29 @@
+# Backend-service settings for the GKE Ingress, attached to
+# sentiment-api-service via its cloud.google.com/backend-config annotation
+# (set with kubectl annotate in CD so the controller-managed NEG annotation
+# is preserved).
+#
+# - timeoutSec: an analysis can fetch up to 10 pages from YouTube and score up
+#   to 1,000 comments, so allow well over the 30 s default. (The extension
+#   gives up after 120 s; see config.js REQUEST_TIMEOUT_MS.)
+# - healthCheck: the default health check probes "/", which returns 404 on
+#   this API, so the backend would be marked unhealthy. Probe /health on the
+#   container port (8000) instead.
+# - logging: full request sampling (1.0) for the load-balancer access logs.
+#
+# No Cloud Armor / securityPolicy is referenced here on purpose: per-user rate
+# limiting is enforced in the application (api/rate_limit.py).
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: sentiment-api-backend
+  namespace: default
+spec:
+  timeoutSec: 90
+  healthCheck:
+    type: HTTP
+    requestPath: /health
+    port: 8000
+  logging:
+    enable: true
+    sampleRate: 1.0
