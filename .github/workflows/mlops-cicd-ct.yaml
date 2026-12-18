@@ -141,12 +141,18 @@ jobs:
       - name: Apply Kubernetes manifests
         run: |
           kubectl apply -f k8s/secretproviderclass.yaml
-          kubectl apply -f k8s/service.yaml
           kubectl apply -f k8s/hpa.yaml
-          kubectl apply -f k8s/healthcheckpolicy.yaml
-          kubectl apply -f k8s/backendpolicy.yaml
-          kubectl apply -f k8s/gateway.yaml
-          kubectl apply -f k8s/httproute.yaml
+          kubectl apply -f k8s/frontendconfig.yaml
+          kubectl apply -f k8s/backendconfig.yaml
+
+          # Associate the BackendConfig with the existing Service without
+          # reapplying service.yaml, so the controller-managed NEG annotation
+          # (cloud.google.com/neg) and any other live annotations are kept.
+          kubectl annotate service sentiment-api-service \
+            cloud.google.com/backend-config='{"default":"sentiment-api-backend"}' \
+            --overwrite
+
+          kubectl apply -f k8s/ingress.yaml
 
       - name: Deploy new application image
         run: |

@@ -37,7 +37,7 @@ def test_manifest_is_mv3_with_expected_permissions():
     assert m["host_permissions"] == [
         "https://www.youtube.com/*",
         "http://localhost:8000/*",
-        "https://0-0-0-0.sslip.io/*",
+        "https://sentiment-api.vipani.ai/*",
     ]
     assert m["background"] == {"service_worker": "background.js", "type": "module"}
     assert m["side_panel"]["default_path"] == "sidepanel.html"
@@ -56,6 +56,15 @@ def test_every_backend_url_is_covered_by_host_permissions():
     assert len(bases) == 2
     for base in bases:
         assert f"{base.rstrip('/')}/*" in manifest()["host_permissions"], base
+
+
+def test_request_timeout_is_120_seconds():
+    # Must stay above the backend/load-balancer timeout (90 s) so a slow but
+    # valid /analyze-video response is not aborted client-side first.
+    config = (EXT / "config.js").read_text()
+    match = re.search(r"REQUEST_TIMEOUT_MS\s*=\s*(\d+)", config)
+    assert match, "REQUEST_TIMEOUT_MS not found in config.js"
+    assert int(match.group(1)) == 120000
 
 
 def test_production_backend_uses_https_and_requires_auth():

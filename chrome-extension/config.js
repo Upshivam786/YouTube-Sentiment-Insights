@@ -17,10 +17,7 @@ export const BACKENDS = {
     requiresAuth: false,
   },
   production: {
-    // Placeholder until the static IP is reserved: replace 0-0-0-0 with the
-    // IP in dashed form (for example 34-120-1-2.sslip.io), here and in
-    // manifest.json.
-    baseUrl: "https://0-0-0-0.sslip.io",
+    baseUrl: "https://sentiment-api.vipani.ai",
     requiresAuth: true,
   },
 };
@@ -28,10 +25,11 @@ export const BACKENDS = {
 export const API_BASE_URL = BACKENDS[BACKEND].baseUrl;
 export const REQUIRES_AUTH = BACKENDS[BACKEND].requiresAuth;
 
-// OAuth 2.0 client ID (type "Web application") whose authorized redirect URI
-// is https://<extension-id>.chromiumapp.org/. A client ID is public, not a
-// secret; leave empty until the OAuth client is created.
-export const GOOGLE_OAUTH_CLIENT_ID = "";
+// OAuth 2.0 Web application client ID. Its authorized redirect URI is
+// https://<extension-id>.chromiumapp.org/. This client ID is public, not a secret.
+export const GOOGLE_OAUTH_CLIENT_ID = "134023873000-3gsi6nnrrnen7boqekr0isi7qi7g5on0.apps.googleusercontent.com";
 
-// Analysis can fetch up to 1,000 comments and run batch inference.
-export const REQUEST_TIMEOUT_MS = 60000;
+// Analysis can fetch up to 1,000 comments and run batch inference. Kept above
+// the backend/load-balancer timeout (90 s) so a slow-but-valid response is not
+// aborted client-side first.
+export const REQUEST_TIMEOUT_MS = 120000;

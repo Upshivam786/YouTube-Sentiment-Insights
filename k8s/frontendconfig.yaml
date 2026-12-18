@@ -1,0 +1,15 @@
+# Front-end (load-balancer edge) settings for the GKE Ingress.
+#
+# Redirects every plain-HTTP request to HTTPS with a 301. HTTP must stay
+# enabled on the Ingress (kubernetes.io/ingress.allow-http: "true") for this
+# redirect to run; TLS itself is terminated with the pre-shared certificate
+# referenced by the Ingress.
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: sentiment-api-frontend
+  namespace: default
+spec:
+  redirectToHttps:
+    enabled: true
+    responseCodeName: MOVED_PERMANENTLY_DEFAULT
